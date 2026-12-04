@@ -1,0 +1,100 @@
+# English: Optional YAML example, not installed automatically. Replace climate.zone_a.
+# Deutsch: Optionales YAML-Beispiel, keine automatische Installation. climate.zone_a ersetzen.
+# UI Template helpers can use the same state/availability expressions.
+# UI-Template-Helper können dieselben Zustands-/Verfügbarkeitsausdrücke verwenden.
+template:
+  - sensor:
+      - name: Zone A Hydraulic Consistency
+        unique_id: zone_a_hydraulic_consistency
+        state_class: measurement
+        unit_of_measurement: "%"
+        availability: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h is mapping and h.get('score') is number }}
+        state: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('score') if h is mapping else none }}
+        attributes:
+          collection_id: >-
+            {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('collection_id') if h is mapping else none }}
+      - name: Zone A Solo Heating
+        unique_id: zone_a_solo_heating
+        state_class: measurement
+        unit_of_measurement: "%"
+        availability: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h is mapping and h.get('solo_runtime_pct') is number }}
+        state: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('solo_runtime_pct') if h is mapping else none }}
+        attributes:
+          collection_id: >-
+            {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('collection_id') if h is mapping else none }}
+      - name: Zone A Mean Competing Load
+        unique_id: zone_a_mean_competing_load
+        state_class: measurement
+        availability: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h is mapping and h.get('mean_competing_load') is number }}
+        state: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('mean_competing_load') if h is mapping else none }}
+        attributes:
+          collection_id: >-
+            {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('collection_id') if h is mapping else none }}
+      - name: Zone A Hydraulic Load Changes
+        unique_id: zone_a_hydraulic_load_changes
+        state_class: measurement
+        availability: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h is mapping and h.get('competing_load_changes') is number }}
+        state: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('competing_load_changes') if h is mapping else none }}
+        attributes:
+          collection_id: >-
+            {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('collection_id') if h is mapping else none }}
+      - name: Zone A Hydraulic Active Time
+        unique_id: zone_a_hydraulic_active_time
+        state_class: total_increasing
+        unit_of_measurement: "s"
+        availability: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h is mapping and h.get('cumulative_active_seconds') is number }}
+        state: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('cumulative_active_seconds') if h is mapping else none }}
+        attributes:
+          collection_id: >-
+            {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('collection_id') if h is mapping else none }}
+      - name: Zone A Hydraulic Solo Time
+        unique_id: zone_a_hydraulic_solo_time
+        state_class: total_increasing
+        unit_of_measurement: "s"
+        availability: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h is mapping and h.get('cumulative_solo_seconds') is number }}
+        state: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('cumulative_solo_seconds') if h is mapping else none }}
+        attributes:
+          collection_id: >-
+            {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('collection_id') if h is mapping else none }}
+      - name: Zone A Hydraulic Competition Integral
+        unique_id: zone_a_hydraulic_competition_integral
+        state_class: total_increasing
+        unit_of_measurement: "s"
+        availability: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h is mapping and h.get('cumulative_r_seconds') is number }}
+        state: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('cumulative_r_seconds') if h is mapping else none }}
+        attributes:
+          collection_id: >-
+            {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('collection_id') if h is mapping else none }}
+      - name: Zone A Hydraulic Competition Squared Integral
+        unique_id: zone_a_hydraulic_competition_squared_integral
+        state_class: total_increasing
+        unit_of_measurement: "s"
+        availability: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h is mapping and h.get('cumulative_r2_seconds') is number }}
+        state: >-
+          {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('cumulative_r2_seconds') if h is mapping else none }}
+        attributes:
+          collection_id: >-
+            {% set p = state_attr('climate.zone_a', 'pwm_coordination') or {} %}{% set h = p.get('hydraulic_consistency') if p is mapping else none %}{{ h.get('collection_id') if h is mapping else none }}
+      - name: Zone A Heating Control Output
+        unique_id: zone_a_heating_control_output
+        unit_of_measurement: "%"
+        state_class: measurement
+        availability: >-
+          {{ state_attr('climate.zone_a', 'control_output') is number }}
+        state: >-
+          {{ state_attr('climate.zone_a', 'control_output') }}
