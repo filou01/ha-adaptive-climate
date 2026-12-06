@@ -48,7 +48,10 @@ def _create_store(hass, version: int, key: str):
     if isinstance(domain_data, dict) and domain_data.get("adaptive_climate", {}).get("pwm_coordination") is not None:
         from ..managers.pwm_storage import create_store
 
-        return create_store(hass, key, version)
+        try:
+            return create_store(hass, key, version)
+        except Exception:
+            _LOGGER.exception("PWM acknowledgement unavailable; using the standard learning Store")
 
     return Store(hass, version, key)
 

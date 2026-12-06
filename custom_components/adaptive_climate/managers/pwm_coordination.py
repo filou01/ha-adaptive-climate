@@ -155,8 +155,17 @@ class HAZoneAdapter:
     def release(self) -> None:
         # Keep actual elapsed state for the legacy PWM time basis. No relay edge
         # is generated merely because output ownership changes.
-        self.entity._time_changed = self.entity._get_cycle_start_time()
+        self.seed_independent_timing()
         self.entity.hass.async_create_task(self.entity._async_control_heating(calc_pid=False))
+
+    def seed_independent_timing(self) -> None:
+        entity = self.entity
+        edge = entity._get_cycle_start_time()
+        if not edge and self.active():
+            # Unknown ON age gets at most one physical minimum-ON guard.
+            edge = time.monotonic()
+            entity._set_last_heat_cycle_time(edge)
+        entity._time_changed = edge
 
 
 class PWMCoordinationRegistry:
@@ -168,11 +177,13 @@ class PWMCoordinationRegistry:
         self._store: LearningDataStore | None = None
         self._journal: Any = None
         self._initialization_lock = asyncio.Lock()
+        self._initialization_task: asyncio.Task | None = None
         self._stopping = False
         self._journals: dict[str, Any] = {}
         self._by_entity: dict[str, PWMLoadBalancingManager] = {}
         self._adapters: dict[str, HAZoneAdapter] = {}
         self._listeners: dict[str, Any] = {}
+        self._recovered: set[str] = set()
         for group in config["groups"]:
             manager = PWMLoadBalancingManager(
                 group["name"],
@@ -187,6 +198,33 @@ class PWMCoordinationRegistry:
             self.groups.append(manager)
             for zone in manager.members:
                 self._by_entity[zone] = manager
+
+    def start_initialization(self, store: LearningDataStore) -> None:
+        """Let thermostat setup proceed while the optional journals are read."""
+        if self._store is None and self._initialization_task is None and not self._stopping:
+            initialization = self._initialize_and_bind(store)
+            try:
+                self._initialization_task = self.hass.async_create_background_task(
+                    initialization, "adaptive_climate PWM journal initialization", eager_start=False
+                )
+            except Exception:
+                initialization.close()
+                _LOGGER.exception("Cannot schedule optional PWM initialization")
+                for group in self.groups:
+                    group.fail("adapter_initialization_failed")
+
+    async def _initialize_and_bind(self, store: LearningDataStore) -> None:
+        try:
+            await self.async_initialize(store)
+            if not self._stopping:
+                for adapter in self._adapters.values():
+                    self._bind_group_safely(adapter)
+        except Exception:
+            _LOGGER.exception("PWM initialization failed")
+            for group in self.groups:
+                group.fail("adapter_initialization_failed")
+        finally:
+            self._initialization_task = None
 
     async def async_initialize(self, store: LearningDataStore) -> None:
         """Restore the group journals before zone entities bind."""
@@ -209,21 +247,37 @@ class PWMCoordinationRegistry:
 
         from .pwm_storage import PWMJournalStore
 
+        legacy_repairs: dict[str, dict[str, float]] = {}
+
+        def prepare_legacy(legacy: dict[str, Any]) -> dict[str, Any]:
+            prepared = {}
+            for group in self.groups:
+                if group.name in legacy:
+                    state, removed = recover_overflows(
+                        group.name, group.members, legacy[group.name], dt_util.utcnow().timestamp()
+                    )
+                    prepared[group.name] = state
+                    if removed:
+                        legacy_repairs[group.name] = removed
+            return prepared
+
         self._store = store
         try:
             self._journal = PWMJournalStore(store)
-            data = await self._journal.async_load()
+            data = await self._journal.async_load(prepare_legacy)
         except Exception:
             _LOGGER.exception("Cannot initialize dedicated PWM journals")
             for group in self.groups:
-                group.fail("restart_storage_error", release=False)
+                group.fail("restart_storage_error")
             return
         if not isinstance(data, dict):
             for group in self.groups:
-                group.fail("restart_state_invalid", release=False)
+                group.fail("restart_state_invalid")
             return
         self._journals = data
         for group in self.groups:
+            if group.mode == "fallback" or self._stopping:
+                continue
             if group.name in data:
                 try:
                     repaired, cancelled = recover_overflows(
@@ -231,17 +285,20 @@ class PWMCoordinationRegistry:
                     )
                 except (KeyError, TypeError, ValueError, AttributeError):
                     _LOGGER.exception("Invalid PWM restart state for %s", group.name)
-                    group.fail("restart_state_invalid", release=False)
+                    group.fail("restart_state_invalid")
                     continue
                 if cancelled:
                     try:
                         await self._journal.async_save(group.name, repaired, critical=True)
                     except Exception:
                         _LOGGER.exception("Cannot save recovered PWM journal for %s", group.name)
-                        group.fail("restart_storage_error", release=False)
+                        group.fail("restart_storage_error")
                         continue
                     self._journals[group.name] = repaired
-                    for entity_id, seconds in cancelled.items():
+                removed = cancelled or legacy_repairs.get(group.name)
+                if removed:
+                    self._recovered.add(group.name)
+                    for entity_id, seconds in removed.items():
                         _LOGGER.warning(
                             "PWM journal %s / %s: capped legacy pulse at %s s; cancelled %.3f s undelivered credit",
                             group.name, entity_id, repaired["period"], seconds,
@@ -272,21 +329,10 @@ class PWMCoordinationRegistry:
                         restore(manager, saved, time.monotonic(), dt_util.utcnow().timestamp())
                     except (KeyError, TypeError, ValueError, OverflowError):
                         _LOGGER.exception("Invalid PWM restart state for %s", manager.name)
-                        manager.fail("restart_state_invalid", release=False)
+                        manager.fail("restart_state_invalid")
 
-            async def stop(manager: PWMLoadBalancingManager = group) -> None:
-                await self._stop_failed_group(manager)
-
-            group.on_checkpoint_failure = stop
             group.checkpoint = save
             group.on_register = ready
-
-    async def _stop_failed_group(self, group: PWMLoadBalancingManager) -> None:
-        for entity_id in group.members:
-            adapter = self._adapters.get(entity_id)
-            if adapter is not None and adapter.active():
-                adapter.restart_force_off = True
-                await adapter.command(False)
 
     async def async_save(self) -> None:
         """Flush observed balances before orderly shutdown/unload."""
@@ -314,19 +360,43 @@ class PWMCoordinationRegistry:
         if isinstance(coroutine, Coroutine):
             self.hass.async_create_task(coroutine)
 
-    def bind(self, entity: AdaptiveThermostat) -> None:
+    def bind(self, entity: AdaptiveThermostat, *, independent_since_checkpoint: bool = False) -> None:
         group = self._by_entity.get(entity.entity_id)
-        adapter = HAZoneAdapter(entity)
-        self._adapters[entity.entity_id] = adapter
-        if group is None:
-            # A configured and an unconfigured zone must not share a relay.
-            self._check_outputs()
+        if independent_since_checkpoint and group is not None:
+            # A prior run delivered independent heat. Its old journal cannot
+            # show that delivery, even if it is now readable again.
+            group.fail("previous_independent_heating")
+        try:
+            adapter = HAZoneAdapter(entity)
+            self._adapters[entity.entity_id] = adapter
+        except Exception:
+            if group is not None:
+                group.fail("adapter_initialization_failed")
+            _LOGGER.exception("Cannot create PWM adapter for %s", entity.entity_id)
             return
+        if self._initialization_task is not None:
+            if adapter.active() and adapter.entity_id in self._by_entity:
+                adapter.seed_independent_timing()
+            return
+        self._bind_group_safely(adapter)
+
+    def _bind_group_safely(self, adapter: HAZoneAdapter) -> None:
+        group = self._by_entity.get(adapter.entity_id)
+        try:
+            self._check_outputs()
+            if group is not None and not self._stopping:
+                self._bind_group(adapter, group)
+        except Exception:
+            _LOGGER.exception("Cannot bind PWM adapter for %s", adapter.entity_id)
+            if group is not None:
+                group.fail("adapter_initialization_failed")
+
+    def _bind_group(self, adapter: HAZoneAdapter, group: PWMLoadBalancingManager) -> None:
+        entity = adapter.entity
         if group.mode == "fallback":
-            if group.reason in ("restart_storage_error", "restart_state_invalid", "restart_reconciliation_failed"):
-                entity._heater_controller.enable_safe_actuation()
-                adapter.restart_force_off = adapter.active()
-            return  # Do not overwrite a durable-storage failure with ordinary fallback.
+            if adapter.active():
+                adapter.seed_independent_timing()
+            return
         if (
             adapter.period <= 0
             or len(adapter.outputs) != 1
@@ -348,19 +418,22 @@ class PWMCoordinationRegistry:
             from .pwm_restart import restore_controller
 
             try:
+                if number(saved["period"]) != adapter.period:
+                    raise ValueError(f"PWM period {saved['period']} does not match configured period {adapter.period}")
                 restore_controller(
                     adapter, saved["zones"][entity.entity_id], time.monotonic(), dt_util.utcnow().timestamp()
                 )
             except (KeyError, TypeError, ValueError, OverflowError):
                 _LOGGER.exception("Invalid PWM controller restart state for %s", entity.entity_id)
-                group.fail("restart_state_invalid", release=False)
+                group.fail("restart_state_invalid")
+                if adapter.active():
+                    adapter.seed_independent_timing()
                 return
         if adapter.active() and saved is None and not entity._get_cycle_start_time():
             group.fail("startup output ON with unknown elapsed time; restart group with outputs OFF")
             return
         entity._heater_controller.enable_safe_actuation()
         group.register(adapter)
-        self._check_outputs()
 
         @callback
         def state_changed(event: Any) -> None:
@@ -372,8 +445,9 @@ class PWMCoordinationRegistry:
                 old = data.get("old_state")
                 if old is not None and old.state != state.state:
                     entity._set_last_heat_cycle_time(time.monotonic())
-            group.observe(entity.entity_id)
-            self._create_task(group.update(entity.entity_id, "output_state"))
+            if group.mode == "active" and not group._stopping:
+                group.observe(entity.entity_id)
+                self._create_task(group.update(entity.entity_id, "output_state"))
 
         self._listeners[entity.entity_id] = async_track_state_change_event(self.hass, adapter.outputs, state_changed)
         if group.mode == "waiting_for_members":
@@ -398,7 +472,7 @@ class PWMCoordinationRegistry:
         if adapter is not None:
             adapter.blocked = True
         group = self._by_entity.get(entity_id)
-        if group is not None:
+        if group is not None and group.mode != "fallback" and not group._stopping:
             group.invalidate(entity_id, urgent)
 
     async def apply(self, entity_id: str) -> bool:
@@ -410,31 +484,29 @@ class PWMCoordinationRegistry:
         group = self._by_entity.get(entity_id)
         if group is not None and (self._stopping or group._stopping):
             return True
-        owned_at_entry = group is not None and group.mode == "active"
-        adapter = self._adapters.get(entity_id)
-        if group is not None and adapter is not None:
-            if adapter.entity.hvac_mode not in (HVACMode.HEAT, HVACMode.OFF):
-                group.fail("cooling or mixed mode")
-                return False
-            adapter.blocked = False
-        if group is None:
+        if group is None or group.mode == "fallback":
             return False
-        if group.reason in ("restart_state_invalid", "restart_storage_error", "restart_reconciliation_failed"):
-            # Do not bypass a failed durable reservation through the legacy path.
-            await self._stop_failed_group(group)
-            return True
+        adapter = self._adapters.get(entity_id)
+        if adapter is None:
+            return False
+        if adapter.entity.hvac_mode not in (HVACMode.HEAT, HVACMode.OFF):
+            group.fail("cooling or mixed mode")
+            return False
+        if self._initialization_task is not None and (adapter.active() or adapter.output() > 0):
+            # Once independent heating can run, old entitlements cannot be
+            # restored over it. Keep independent ownership for this HA run.
+            group.fail("journal_initialization_pending")
+            return False
+        adapter.blocked = False
+        owned_at_entry = group.mode == "active" and entity_id in group._zones
         result = await group.update(entity_id)
         # A failed invocation is still consumed here. release() schedules the
         # next legacy transaction; never retry ON through two paths in one call.
-        return (
-            result
-            or owned_at_entry
-            or group.reason in ("restart_state_invalid", "restart_storage_error", "restart_reconciliation_failed")
-        )
+        return result or owned_at_entry
 
     def owns(self, entity_id: str) -> bool:
         group = self._by_entity.get(entity_id)
-        return group is not None and group.mode == "active"
+        return group is not None and group.mode == "active" and entity_id in group._zones and not group._stopping
 
     async def refresh(self, entity_id: str) -> None:
         group = self._by_entity.get(entity_id)
@@ -451,6 +523,9 @@ class PWMCoordinationRegistry:
         self._adapters.pop(entity_id, None)
 
     def close(self) -> None:
+        self.stop_scheduling()
+        if self._initialization_task is not None:
+            self._initialization_task.cancel()
         for listener in self._listeners.values():
             listener()
         self._listeners.clear()
@@ -459,4 +534,12 @@ class PWMCoordinationRegistry:
 
     def diagnostics(self, entity_id: str) -> dict[str, object] | None:
         group = self._by_entity.get(entity_id)
-        return group.diagnostics(entity_id) if group is not None else None
+        if group is None:
+            return None
+        result = group.diagnostics(entity_id)
+        result["recovery_status"] = (
+            "failed"
+            if group.reason in ("restart_state_invalid", "restart_storage_error", "restart_reconciliation_failed")
+            else "repaired" if group.name in self._recovered else "not_required"
+        )
+        return result

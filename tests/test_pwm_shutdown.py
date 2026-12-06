@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from custom_components.adaptive_climate.managers.pwm_storage import PWMStoreStopping
+from custom_components.adaptive_climate.managers.pwm_storage import PWMStoreStoppingError
 from test_pwm_ha_integration import live
 from test_pwm_restart import journal
 
@@ -42,7 +42,7 @@ async def test_store_can_enter_stopping_before_stop_handler(journal, monkeypatch
 
     async def save(data):
         if stopping:
-            raise PWMStoreStopping(store.key)
+            raise PWMStoreStoppingError(store.key)
         await actual_save(data)
 
     monkeypatch.setattr(store, "async_save", save)

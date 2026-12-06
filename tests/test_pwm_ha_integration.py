@@ -82,7 +82,7 @@ def live(monkeypatch, request):
     domain = request.param
     clock = SimpleNamespace(now=10000.0)
     clock.monotonic = lambda: clock.now
-    for module in (heater_actuation, pwm_controller, pwm_coordination):
+    for module in (heater_actuation, heater_module, pwm_controller, pwm_coordination):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(pwm_coordination, "HVACMode", SimpleNamespace(HEAT="heat", OFF="off"))
     monkeypatch.setattr(heater_module, "HVACMode", SimpleNamespace(HEAT="heat", COOL="cool", OFF="off"))

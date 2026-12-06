@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
+from collections.abc import Callable
 from typing import Any
 
 STORAGE_KEY = "adaptive_climate_pwm_coordination"
 STORAGE_VERSION = 1
 MIGRATION_MARKER = "pwm_coordination_migrated"
+CHECKPOINT_TIMEOUT_SECONDS = 15
+_LOGGER = logging.getLogger(__name__)
 
 
-class PWMStoreStopping(RuntimeError):
+class PWMStoreStoppingError(RuntimeError):
     """The acknowledged write must run during HA's final-write stage."""
 
 
@@ -64,7 +68,7 @@ def create_store(hass: Any, key: str, version: int) -> Any:
             if self.key == STORAGE_KEY and self.hass.state is CoreState.stopping:
                 # HA would queue this payload for FINAL_WRITE. Leave the slot
                 # empty so only the newest, frozen snapshot can be committed.
-                raise PWMStoreStopping(self.key)
+                raise PWMStoreStoppingError(self.key)
             completed = self._completed_writes
             await super().async_save(data)
             if self._completed_writes == completed or self._last_successful_payload is not data:
@@ -134,7 +138,7 @@ class PWMJournalStore:
         self.requests = self.completed_writes = self.skipped_writes = 0
         self.critical_writes = self.noncritical_writes = 0
 
-    async def async_load(self) -> dict[str, Any]:
+    async def async_load(self, prepare_legacy: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
         raw = await self._store.async_load()
         if raw is None:
             if self.learning._data.get(MIGRATION_MARKER):
@@ -142,7 +146,7 @@ class PWMJournalStore:
             legacy = self.learning.load_pwm_coordination()
             if not isinstance(legacy, dict):
                 raise ValueError("Invalid legacy PWM journals")
-            raw = {"version": STORAGE_VERSION, "pwm_coordination": legacy}
+            raw = {"version": STORAGE_VERSION, "pwm_coordination": prepare_legacy(legacy)}
             await durable_save(self._store, copy.deepcopy(raw))
             self.completed_writes += 1
         if (
@@ -169,6 +173,28 @@ class PWMJournalStore:
         return copy.deepcopy(self.data)
 
     async def async_save(self, name: str, state: dict[str, Any], critical: bool) -> None:
+        # A wedged filesystem must not hold the heating control loop. Keep
+        # the underlying write serialized, even when its caller falls back.
+        write = asyncio.create_task(self._async_save(name, state, critical))
+        try:
+            done, _ = await asyncio.wait((write,), timeout=CHECKPOINT_TIMEOUT_SECONDS)
+        except asyncio.CancelledError:
+            write.cancel()
+            try:
+                await write
+            finally:
+                raise
+        if not done:
+
+            def finish_late(result: asyncio.Task) -> None:
+                if not result.cancelled() and (error := result.exception()) is not None:
+                    _LOGGER.error("Late PWM checkpoint for %s failed: %s", name, error)
+
+            write.add_done_callback(finish_late)
+            raise TimeoutError(f"PWM group {name} checkpoint exceeded {CHECKPOINT_TIMEOUT_SECONDS} seconds")
+        write.result()
+
+    async def _async_save(self, name: str, state: dict[str, Any], critical: bool) -> None:
         self.requests += 1
         async with self._lock:
             signature = durable_signature(state)
