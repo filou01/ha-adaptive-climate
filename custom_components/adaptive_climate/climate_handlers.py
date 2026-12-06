@@ -9,11 +9,13 @@ from __future__ import annotations
 import logging
 import time
 
-from homeassistant.const import STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, EventStateChangedData, callback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 from . import const
+from .adaptive.contact_sensors import ContactSensorHandler
 from .managers.events import ContactPauseEvent, ContactResumeEvent
 
 _LOGGER = logging.getLogger(__name__)
@@ -107,6 +109,11 @@ class ClimateHandlersMixin:
 
         # Update all contact sensor states in the handler
         self._update_contact_sensor_states()
+        handler = self._contact_sensor_handler
+        if isinstance(handler, ContactSensorHandler) and handler.resume_delay_seconds > 0:
+            old_state = event.data.get("old_state")
+            if new_state.state not in (STATE_ON, STATE_OFF) or (old_state and old_state.state == new_state.state):
+                return
 
         entity_id = event.data["entity_id"]
         is_open = new_state.state == STATE_ON
@@ -185,15 +192,65 @@ class ClimateHandlersMixin:
         if not self._contact_sensor_handler:
             return
 
-        contact_states = {}
-        for sensor_id in self._contact_sensor_handler.contact_sensors:
+        handler = self._contact_sensor_handler
+        contact_states: dict[str, bool | None] = {}
+        for sensor_id in handler.contact_sensors:
             state = self.hass.states.get(sensor_id)
             if state:
                 # Contact sensors: 'on' = open, 'off' = closed
-                contact_states[sensor_id] = state.state == STATE_ON
+                contact_states[sensor_id] = {STATE_ON: True, STATE_OFF: False}.get(state.state)
             else:
                 _LOGGER.warning("%s: Contact sensor %s not found", self.entity_id, sensor_id)
-        self._contact_sensor_handler.update_contact_states(contact_states)
+        if not isinstance(handler, ContactSensorHandler) or handler.resume_delay_seconds <= 0:
+            handler.update_contact_states({sensor: bool(state) for sensor, state in contact_states.items()})
+            return
+        deadline = handler.resume_deadline
+        mode = getattr(self._hvac_mode, "value", self._hvac_mode)
+        handler.update_contact_states(
+            contact_states,
+            heating_mode=mode == "heat",
+            heating_active=self._is_device_active,
+            contact_paused=self._contact_was_paused,
+            temperature=self._current_temp,
+        )
+        if handler.resume_deadline != deadline:
+            self._schedule_contact_resume()
+            if handler.resume_settling:
+                _LOGGER.info(
+                    "%s: Last contact closed, settling for %.0f s at temperature %s",
+                    self.entity_id, handler.resume_delay_seconds, handler.temperature_at_close,
+                )
+
+    @callback
+    def _cancel_contact_resume_timer(self) -> None:
+        if getattr(self, "_contact_resume_unsub", None) is not None:
+            self._contact_resume_unsub()
+            self._contact_resume_unsub = None
+
+    @callback
+    def _stop_contact_resume_timer(self, _event=None) -> None:
+        self._contact_resume_stopping = True
+        self._cancel_contact_resume_timer()
+
+    def _schedule_contact_resume(self) -> None:
+        self._cancel_contact_resume_timer()
+        handler = self._contact_sensor_handler
+        if handler is None or handler.resume_deadline is None or self._contact_resume_stopping:
+            return
+        deadline = handler.resume_deadline
+
+        async def resume(_now):
+            if self._contact_resume_stopping or handler.resume_deadline != deadline:
+                return
+            self._contact_resume_unsub = None
+            self._update_contact_sensor_states()
+            if handler.resume_deadline == deadline:
+                if handler.resume_remaining() > 0:
+                    self._schedule_contact_resume()
+                    return
+                await self._async_control_heating(contact_resume_deadline=deadline)
+
+        self._contact_resume_unsub = async_call_later(self.hass, handler.resume_remaining(), resume)
 
     async def _async_leader_changed(self, event: Event[EventStateChangedData]):
         """Handle leader zone setpoint changes for follower zones.

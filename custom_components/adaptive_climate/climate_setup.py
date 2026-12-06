@@ -89,6 +89,9 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
             const.VALID_CONTACT_ACTIONS
         ),
         vol.Optional(const.CONF_CONTACT_DELAY, default=const.DEFAULT_CONTACT_DELAY): vol.Coerce(int),
+        vol.Optional(const.CONF_CONTACT_RESUME_DELAY, default=timedelta(0)): vol.All(
+            cv.time_period, cv.positive_timedelta
+        ),
         # Humidity detection
         vol.Optional(const.CONF_HUMIDITY_SENSOR): cv.entity_id,
         vol.Optional(const.CONF_EXCLUDE_FROM_DEW_POINT, default=False): cv.boolean,
@@ -430,6 +433,7 @@ async def async_setup_platform(hass: HomeAssistant, config: ConfigType, async_ad
         contact_sensors=config.get(const.CONF_CONTACT_SENSORS),
         contact_action=config.get(const.CONF_CONTACT_ACTION, const.CONTACT_ACTION_PAUSE),
         contact_delay=config.get(const.CONF_CONTACT_DELAY, const.DEFAULT_CONTACT_DELAY),
+        contact_resume_delay_seconds=config.get(const.CONF_CONTACT_RESUME_DELAY, timedelta(0)).total_seconds(),
         # Humidity detection
         humidity_spike_threshold=config.get(
             const.CONF_HUMIDITY_SPIKE_THRESHOLD, const.DEFAULT_HUMIDITY_SPIKE_THRESHOLD

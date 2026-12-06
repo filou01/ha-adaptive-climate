@@ -139,17 +139,17 @@ async def test_cancelled_initialization_waiter_retries_fully_before_binding(jour
     original = pwm_storage.PWMJournalStore.async_load
     calls = 0
 
-    async def load(store):
+    async def load(store, prepare_legacy):
         nonlocal calls
         calls += 1
         if calls == 1:
             entered.set()
             await release.wait()
-        return await original(store)
+        return await original(store, prepare_legacy)
 
     monkeypatch.setattr(pwm_storage.PWMJournalStore, "async_load", load)
     first = asyncio.create_task(registry.async_initialize(journal.store))
-    await entered.wait()
+    await asyncio.wait_for(entered.wait(), 1)
     second = asyncio.create_task(registry.async_initialize(journal.store))
     await asyncio.sleep(0)
     assert not second.done()

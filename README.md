@@ -272,6 +272,22 @@ climate:
 
 Specifying floor construction improves PID initialization by calculating thermal mass from actual materials. Heavier floors get more conservative tuning. [Learn more →](https://github.com/afewyards/ha-adaptive-climate/wiki/Configuration-Reference#floor_construction)
 
+### Window Close Settling
+
+Add these options to an Adaptive Climate heating zone with one or more window contacts.
+
+```yaml
+contact_sensors:
+  - binary_sensor.room_window
+contact_action: pause
+contact_delay: 120
+contact_resume_delay: "00:10:00"
+```
+
+`contact_delay` is the delay in seconds before pausing heat after a contact opens. `contact_resume_delay` starts when every contact confirms closure. It extends an existing contact pause. It also covers ventilation of at least 60 seconds when the zone is idle. Set it to `0` or omit it to keep immediate reevaluation on closure.
+
+On expiry, the thermostat recalculates heat demand using the current temperature and the configured sensor-stall safeguard. Other active pauses and HVAC Off still apply. The setting works with coordinated and independent PWM. [Configuration details](docs/wiki/PWM-Preview-19.md)
+
 ### Actuator Wear Tracking
 ```yaml
 climate:

@@ -111,7 +111,9 @@ class PauseDetector:
                 from ..adaptive.contact_sensors import ContactAction
 
                 if self._contact_sensor_handler.action != ContactAction.NONE:
-                    if self._contact_sensor_handler.is_any_contact_open():
+                    if self._contact_sensor_handler.is_any_contact_open() or (
+                        getattr(self._contact_sensor_handler, "resume_settling", False) is True
+                    ):
                         return True
             except (TypeError, AttributeError):
                 pass
@@ -131,7 +133,7 @@ class PauseDetector:
     # Control pause – used for deciding whether to stop the actuator
     # ------------------------------------------------------------------
 
-    def is_control_paused(self, hvac_mode: str | None = None) -> bool:
+    def is_control_paused(self, hvac_mode: str | None = None, *, ignore_contact_resume: bool = False) -> bool:
         """Return True if heating/cooling control should be paused.
 
         Uses the delay-aware and mode-sensitive contact check rather than the
@@ -155,6 +157,12 @@ class PauseDetector:
         # 1. Contact sensor – delay-aware and mode-aware
         if self._contact_sensor_handler is not None:
             try:
+                if (
+                    hvac_mode == "heat"
+                    and not ignore_contact_resume
+                    and getattr(self._contact_sensor_handler, "resume_settling", False) is True
+                ):
+                    return True
                 if self._contact_sensor_handler.should_take_action():
                     from ..adaptive.contact_sensors import ContactAction
 
