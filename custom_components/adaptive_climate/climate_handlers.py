@@ -218,7 +218,9 @@ class ClimateHandlersMixin:
             if handler.resume_settling:
                 _LOGGER.info(
                     "%s: Last contact closed, settling for %.0f s at temperature %s",
-                    self.entity_id, handler.resume_delay_seconds, handler.temperature_at_close,
+                    self.entity_id,
+                    handler.resume_delay_seconds,
+                    handler.temperature_at_close,
                 )
 
     @callback

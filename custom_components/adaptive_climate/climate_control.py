@@ -34,8 +34,12 @@ class ClimateControlMixin:
         )
 
     async def _async_control_heating(
-        self, time_func: object = None, calc_pid: object = False, is_temp_sensor_update: bool = False,
-        *, contact_resume_deadline: float | None = None,
+        self,
+        time_func: object = None,
+        calc_pid: object = False,
+        is_temp_sensor_update: bool = False,
+        *,
+        contact_resume_deadline: float | None = None,
     ) -> object:
         """Run PID controller, optional autotune for faster integration"""
         async with self._temp_lock:
@@ -92,7 +96,8 @@ class ClimateControlMixin:
             hvac_mode_str = self._hvac_mode.value if self._hvac_mode else None
             paused = (
                 self._status_manager.is_paused(hvac_mode_str, ignore_contact_resume=True)
-                if resume_due else self._status_manager.is_paused(hvac_mode_str)
+                if resume_due
+                else self._status_manager.is_paused(hvac_mode_str)
             )
             if paused:
                 _LOGGER.info("%s: Heating paused", self.entity_id)
@@ -356,9 +361,11 @@ class ClimateControlMixin:
                 self._cancel_contact_resume_timer()
                 registry = getattr(self, "_pwm_coordination", None)
                 _LOGGER.info(
-                    "%s: Contact settling finished at %s (close: %s, configured delay: %.0f s), "
-                    "output=%s, control=%s",
-                    self.entity_id, self._current_temp, contact.temperature_at_close, contact.resume_delay_seconds,
+                    "%s: Contact settling finished at %s (close: %s, configured delay: %.0f s), output=%s, control=%s",
+                    self.entity_id,
+                    self._current_temp,
+                    contact.temperature_at_close,
+                    contact.resume_delay_seconds,
                     self._control_output,
                     "coordinated" if registry is not None and registry.owns(self.entity_id) else "independent",
                 )
