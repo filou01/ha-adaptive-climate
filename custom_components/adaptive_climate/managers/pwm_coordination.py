@@ -14,6 +14,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 
 from .heater_actuation import ActuationResult
+from .pwm_journal_validation import number, recover_overflows, validate_journal
 from .pwm_load_balancing_manager import PWMLoadBalancingManager
 from .pwm_pulse import Pulse, prepare_pulse
 
@@ -222,6 +223,28 @@ class PWMCoordinationRegistry:
             return
         self._journals = data
         for group in self.groups:
+            if group.name in data:
+                try:
+                    repaired, cancelled = recover_overflows(
+                        group.name, group.members, data[group.name], dt_util.utcnow().timestamp()
+                    )
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    _LOGGER.exception("Invalid PWM restart state for %s", group.name)
+                    group.fail("restart_state_invalid", release=False)
+                    continue
+                if cancelled:
+                    try:
+                        await self._journal.async_save(group.name, repaired, critical=True)
+                    except Exception:
+                        _LOGGER.exception("Cannot save recovered PWM journal for %s", group.name)
+                        group.fail("restart_storage_error", release=False)
+                        continue
+                    self._journals[group.name] = repaired
+                    for entity_id, seconds in cancelled.items():
+                        _LOGGER.warning(
+                            "PWM journal %s / %s: capped legacy pulse at %s s; cancelled %.3f s undelivered credit",
+                            group.name, entity_id, repaired["period"], seconds,
+                        )
 
             async def save(manager: PWMLoadBalancingManager = group) -> None:
                 from .pwm_restart import snapshot
@@ -233,6 +256,7 @@ class PWMCoordinationRegistry:
                 for entity_id, row in previous.get("zones", {}).items():
                     if entity_id not in state["zones"]:
                         state["zones"][entity_id] = row
+                validate_journal(manager.name, manager.members, manager._period, state, state["at"])
                 await self._journal.async_save(manager.name, state, manager.checkpoint_critical)
                 self._journals[manager.name] = state
 
@@ -240,8 +264,6 @@ class PWMCoordinationRegistry:
                 saved = self._journals.get(manager.name)
                 if saved is not None:
                     try:
-                        from .pwm_restart import number
-
                         period = number(saved["period"])
                         if period <= 0 or any(z.adapter.period != period for z in manager._zones.values()):
                             raise ValueError("PWM restart period changed")
