@@ -7,7 +7,7 @@ import math
 import statistics
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from ..adaptive.physics import calculate_thermal_time_constant, calculate_initial_pid
 from ..protocols import PIDTuningManagerState
@@ -96,35 +96,29 @@ class PIDTuningManager:
             **kwargs: PID parameters to set (kp, ki, kd, ke)
 
         Raises:
-            ValueError: If any provided gain is not numeric, not finite, or negative.
+            ServiceValidationError: If no gains are provided or any is invalid.
         """
-        # Extract gains from kwargs
-        kp = kwargs.get("kp")
-        ki = kwargs.get("ki")
-        kd = kwargs.get("kd")
-        ke = kwargs.get("ke")
+        gains: dict[str, float] = {}
+        for name in ("kp", "ki", "kd", "ke"):
+            if name not in kwargs:
+                continue
+            raw = kwargs[name]
+            if isinstance(raw, bool):
+                raise ServiceValidationError(f"PID parameter '{name}' must be numeric")
+            try:
+                value = float(raw)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ServiceValidationError(f"PID parameter '{name}' must be numeric") from exc
+            if not math.isfinite(value) or value < 0:
+                raise ServiceValidationError(f"PID parameter '{name}' must be finite and at least 0")
+            gains[name] = value
 
-        # Validate at service boundary for clear user-facing error messages
-        for _name, _raw in (("kp", kp), ("ki", ki), ("kd", kd), ("ke", ke)):
-            if _raw is not None:
-                try:
-                    _val = float(_raw)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(f"PID parameter '{_name}' must be numeric, got {_raw!r}") from exc
-                if not math.isfinite(_val):
-                    raise ValueError(f"PID parameter '{_name}' must be finite, got {_val}")
-                if _val < 0:
-                    raise ValueError(f"PID parameter '{_name}' must be >= 0, got {_val}")
+        if not gains:
+            raise ServiceValidationError("Provide at least one PID gain (kp, ki, kd, ke)")
 
-        # Use PIDGainsManager to set gains and record to history
-        self._gains_manager.set_gains(
-            PIDChangeReason.SERVICE_CALL,
-            kp=float(kp) if kp is not None else None,
-            ki=float(ki) if ki is not None else None,
-            kd=float(kd) if kd is not None else None,
-            ke=float(ke) if ke is not None else None,
-        )
-
+        # Preserve a rollback entry even for a mode whose history is still empty.
+        self._gains_manager.ensure_initial_history_recorded()
+        self._gains_manager.set_gains(PIDChangeReason.SERVICE_CALL, **gains)
         await self._async_control_heating(calc_pid=True)
 
     async def async_set_pid_mode(self, **kwargs) -> None:

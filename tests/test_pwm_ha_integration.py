@@ -7,10 +7,12 @@ from unittest.mock import MagicMock
 import pytest
 
 from custom_components.adaptive_climate.climate_state_setters import ClimateStateSettersMixin
+from custom_components.adaptive_climate.const import HeatingType
 from custom_components.adaptive_climate.managers import heater_actuation, pwm_controller, pwm_coordination
 from custom_components.adaptive_climate.managers.heater_controller import HeaterController
 from custom_components.adaptive_climate.managers import heater_controller as heater_module
 from custom_components.adaptive_climate.managers.pwm_pulse import prepare_pulse
+from custom_components.adaptive_climate.pid_controller import PID
 from custom_components.adaptive_climate.pwm_coordination_config import PWM_COORDINATION_SCHEMA
 
 
@@ -143,6 +145,65 @@ def test_real_effective_duration_has_valve_close_offset_and_minimum(live):
     heater._heat_pipeline._valve_opened_at = live.clock.now - 1000
     heater._heat_pipeline._valve_closed_at = live.clock.now
     assert prepare_pulse(heater, 40, live.clock.now).seconds == 0  # I18: committed heat covers demand
+
+
+@pytest.mark.parametrize(
+    "temp,change,integral,terms,raw,final,duty,reservation,suppression",
+    [
+        (22.95, -0.01, 6, (0.1, 6.061185, 0.0306, 9), 15.191785, 15.191785, 15.2, 607.2, None),
+        (23.00, -0.01, 6, (0.1, 6, 0.0306, 9), 15.1306, 15.1306, 15.1, 603.6, None),
+        (23.05, -0.01, 6, (0.1, 3.660962, 0.0306, 0), 3.791562, 3.791562, 3.8, 0, "subminimum PWM"),
+        (23.05, 0, 6, (0, 3.660962, 0, 0), 3.660962, 3.660962, 3.7, 0, "subminimum PWM"),
+        (23.05, 0.01, 0, (-0.1, 0, -0.0306, 0), -0.1306, 0, 0, 0, "output minimum"),
+        (23.60, -0.01, 24, (0.1, 24, 0.0306, 0), 24.1306, 0, 0, 0, "tolerance"),
+        (23.05, -0.01, 24, (0.1, 14.990449, 0.0306, 0), 15.121049, 15.121049, 15.1, 603.6, None),
+    ],
+    ids=["below-falling", "equal-falling", "above-falling", "above-stable", "above-rising", "far-above", "above-pulse"],
+)
+def test_pid_above_setpoint_and_effective_pwm(
+    live, temp, change, integral, terms, raw, final, duty, reservation, suppression
+):
+    """PID output and PWM admission are independent decisions."""
+    pid = PID(
+        kp=10,
+        ki=14.6845,
+        kd=1.7,
+        ke=0.5,
+        out_min=0,
+        out_max=100,
+        sampling_period=0,
+        cold_tolerance=0.5,
+        integral_decay_multiplier=3,
+        integral_exp_decay_tau=0.18,
+        heating_type=HeatingType.FLOOR_HYDRONIC,
+    )
+    pid.integral = float(integral)
+    pid.calc(temp - change, 23, input_time=1000, ext_temp=5)
+    result, updated = pid.calc(temp, 23, input_time=1300, last_input_time=1000, ext_temp=5)
+    assert updated
+    components = (pid.proportional, pid.integral, pid.derivative, pid.external)
+    assert components == pytest.approx(terms, abs=1e-6)
+    assert sum(components) - pid.feedforward == pytest.approx(raw, abs=1e-6)
+    assert result == pytest.approx(final, abs=1e-6)
+
+    entity = live.entities[0]
+    entity._current_temp = temp
+    entity._target_temp = 23.0
+    entity._control_output = round(result, 1)
+    entity._heater_controller.update_open_closed_times(360, 600)
+    adapter = pwm_coordination.HAZoneAdapter(entity)
+    assert adapter.output() == duty  # Output range is 0–100; value is the requested duty in percent.
+    assert adapter.eligible() == (duty > 0)
+    pulse = adapter.prepare(live.clock.now)
+    assert pulse.seconds == pytest.approx(reservation)
+    if suppression == "subminimum PWM":
+        assert temp >= entity._target_temp and 0 < entity._pwm * duty / 100 < 360
+    elif suppression == "tolerance":
+        assert pid.clamp_reason == "tolerance" and raw > 0
+    elif suppression == "output minimum":
+        assert not pid.was_clamped and raw < 0
+    else:
+        assert pulse.seconds > 0
 
 
 def test_low_duty_is_not_fabricated_and_credit_is_reserved(live):

@@ -504,23 +504,13 @@ def _add_auto_mode_switching_attributes(thermostat: SmartThermostat, attrs: dict
 
 
 def _format_history_entry(e: dict[str, Any]) -> dict[str, Any]:
-    """Format a single PID history entry for serialization.
-
-    Rounds values to reduce state-attribute churn while preserving enough precision
-    for the restore/dedup comparison in PIDGainsManager.
-
-    Args:
-        e: Raw history entry dict from PIDGainsManager.
-
-    Returns:
-        Dict with rounded float fields suitable for HA state attributes.
-    """
+    """Serialize a history entry at full precision for restart and rollback."""
     return {
         "timestamp": e["timestamp"],
-        "kp": round(e["kp"], 2),
-        "ki": round(e["ki"], 4),
-        "kd": round(e["kd"], 2),
-        "ke": round(e.get("ke", 0.0), 2),
+        "kp": e["kp"],
+        "ki": e["ki"],
+        "kd": e["kd"],
+        "ke": e.get("ke", 0.0),
         "reason": e["reason"],
     }
 
