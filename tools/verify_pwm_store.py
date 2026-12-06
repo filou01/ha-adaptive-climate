@@ -135,7 +135,7 @@ async def main():
         async def stop(_event):
             try:
                 await module.durable_save(dedicated, {"revision": 2})
-            except module.PWMStoreStopping:
+            except module.PWMStoreStoppingError:
                 pass
             else:
                 raise AssertionError("STOP checkpoint must be superseded by FINAL_WRITE")

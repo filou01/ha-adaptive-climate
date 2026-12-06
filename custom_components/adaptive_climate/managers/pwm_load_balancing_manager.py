@@ -18,7 +18,7 @@ from .heater_actuation import ActuationResult
 from .pwm_load_balancing_optimizer import Schedule, ZoneRequest, measure, plan
 from .pwm_pulse import Pulse
 from .pwm_runtime_planner import RuntimeWindow, measure_windows, repair_windows
-from .pwm_storage import PWMStoreStopping
+from .pwm_storage import PWMStoreStoppingError
 from ..helpers.hydraulic_metrics import HydraulicTracker
 
 _LOGGER = logging.getLogger(__name__)
@@ -130,7 +130,6 @@ class PWMLoadBalancingManager:
         self._plan_signature: tuple | None = None
         self.on_register: Callable[[], None] | None = None
         self.restored_members: set[str] = set()
-        self.on_checkpoint_failure: Callable[[], Awaitable[None]] | None = None
         self._lock = asyncio.Lock()
         self._stopping = False
         self._cancel: Callable[[], None] | None = None
@@ -139,6 +138,7 @@ class PWMLoadBalancingManager:
         self._period = 0.0
         self.mode = "waiting_for_members"
         self.reason = "startup"
+        self.fallback_at: float | None = None
         self.schedule: Schedule | None = None
         self.estimated_starts = 0
         self.energized_seconds = 0.0
@@ -222,17 +222,25 @@ class PWMLoadBalancingManager:
 
     def fail(self, reason: str, release: bool = True) -> None:
         """Cancel ownership first. Do not manufacture OFF/ON edges on handoff."""
+        if self.mode == "fallback":
+            return
+        was_active = self.mode == "active"
         self._hydraulic.observe(self._now(), dict.fromkeys(self.members))
         self._generation += 1
         if self._cancel is not None:
             self._cancel()
             self._cancel = None
         self.mode, self.reason = "fallback", reason
+        self.fallback_at = self._now()
+        self._next_at = None
         for zone in self._zones.values():
-            zone.adapter.invalidate()
-            if release:
+            if was_active:
+                zone.adapter.invalidate()
+            zone.adapter.restart_force_off = False
+            if was_active and release and not self._stopping:
                 zone.adapter.release()
-        _LOGGER.warning("PWM group %s uses independent control: %s", self.name, reason)
+        if not self._stopping and release:
+            _LOGGER.warning("PWM group %s uses independent control: %s", self.name, reason)
 
     def _sample(self, zone: Ledger, now: float) -> None:
         observed = zone.adapter.active()
@@ -495,14 +503,12 @@ class PWMLoadBalancingManager:
                 if self._stopping or self.mode != "active":
                     return False
                 await self._reconcile(reason)
-        except PWMStoreStopping:
+        except PWMStoreStoppingError:
             # The next checkpoint is made on FINAL_WRITE, after STOP returns.
             self.stop_scheduling()
         except PWMCheckpointError:
             _LOGGER.exception("PWM group %s cannot persist restart state", self.name)
-            self.fail("restart_storage_error", release=False)
-            if self.on_checkpoint_failure is not None:
-                await self.on_checkpoint_failure()
+            self.fail("restart_storage_error")
         except Exception:
             _LOGGER.exception("PWM group %s failed", self.name)
             self.fail("scheduler_exception")
@@ -514,7 +520,7 @@ class PWMLoadBalancingManager:
             try:
                 self.checkpoint_critical = critical
                 await self.checkpoint()
-            except PWMStoreStopping:
+            except PWMStoreStoppingError:
                 raise
             except Exception as err:
                 raise PWMCheckpointError from err
@@ -616,7 +622,7 @@ class PWMLoadBalancingManager:
                     if generation != self._generation or version != zone.version:
                         return
                     if result not in (ActuationResult.CHANGED, ActuationResult.UNCHANGED):
-                        self.fail("restart_reconciliation_failed", release=False)
+                        self.fail("restart_reconciliation_failed")
                         return
             self._allocate(zone, now)
         requests = [
@@ -691,7 +697,7 @@ class PWMLoadBalancingManager:
                 zone.pending_start_epoch = self.period_epoch(self._now()) if on else None
                 try:
                     await self.save_checkpoint()
-                except PWMStoreStopping:
+                except PWMStoreStoppingError:
                     # The pre-ON barrier never ran, so no command was issued.
                     zone.pending_on = False
                     zone.pending_start_epoch = None
@@ -809,10 +815,17 @@ class PWMLoadBalancingManager:
                 delay_reason = "hydraulic_handover_window"
             else:
                 delay_reason = "executable_budget_due"
+        owner = "coordinated" if self.mode == "active" else "independent"
         return {
             "group": self.name,
             "mode": self.mode,
             "reason": self.reason,
+            "coordination_active": self.mode == "active" and not self._stopping,
+            "independent_control_active": self.mode != "active" and not self._stopping,
+            "control_owner": "shutdown" if self._stopping else owner,
+            "fallback_count": int(self.fallback_at is not None and not self._stopping),
+            "fallback_age_seconds": now - self.fallback_at if self.fallback_at is not None else None,
+            "journal_reentry_blocked": self.mode == "fallback" and self.reason != "shutdown",
             "budget_policy": "stable_release_lattice",
             "runtime_deadline_policy": "complete_budget_within_stable_window",
             "budget_period_drift_seconds": (

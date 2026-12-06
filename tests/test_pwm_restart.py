@@ -251,26 +251,36 @@ async def test_old_uncertain_on_consumes_recovery_period_before_next_ordinary_st
 
 
 @pytest.mark.asyncio
-async def test_storage_failure_blocks_unjournaled_on_and_legacy_bypass(journal):
+async def test_storage_failure_revokes_coordination_and_independent_pwm_can_start(journal):
     live = journal.live
     journal.disk.fail = True
     journal.advance(1)  # Require a changed active-delivery checkpoint, not a redundant same-time read.
     await live.entities[0].apply()
     assert live.registry.groups[0].reason == "restart_storage_error"
     assert not live.commands
-    await live.entities[0].apply()
-    assert not live.commands
+    journal.advance(3600)
+    for entity in live.entities:
+        await entity.apply()
+    assert len(live.commands) == 2
+    assert all(state == "on" for state in live.state.values())
 
 
 @pytest.mark.asyncio
-async def test_storage_failure_stops_existing_on_through_controller(journal):
+async def test_storage_failure_preserves_existing_pulse_until_independent_control_stops_it(journal):
     live = journal.live
     await live.entities[0].apply()
     journal.disk.fail = True
     journal.advance(1)  # Active delivery changed: a durable write is now required.
     await live.entities[0].apply()
     assert live.registry.groups[0].reason == "restart_storage_error"
+    assert live.state[f"{live.domain}.a"] == "on"
+    live.entities[0]._control_output = 0
+    await live.entities[0].apply()
+    assert live.state[f"{live.domain}.a"] == "on"  # normal minimum ON
+    journal.advance(720)
+    await live.entities[0].apply()
     assert live.state[f"{live.domain}.a"] == "off"
+    assert [command[1] for command in live.commands] == ["turn_on", "turn_off"]
 
 
 @pytest.mark.asyncio
@@ -291,12 +301,13 @@ async def test_invalidation_while_checkpoint_is_awaited_prevents_obsolete_on(jou
 
 
 @pytest.mark.asyncio
-async def test_failed_post_on_checkpoint_stops_output_and_does_not_replay_on_restart(journal):
+async def test_failed_post_on_checkpoint_leaves_output_to_independent_control(journal):
     live = journal.live
     journal.disk.fail_on = journal.disk.saves + 2
     await live.entities[0].apply()
     assert live.registry.groups[0].reason == "restart_storage_error"
-    assert live.state[f"{live.domain}.a"] == "off"
+    assert live.state[f"{live.domain}.a"] == "on"
+    assert len(live.commands) == 1
     journal.disk.fail_on = None
     await journal.reboot(offline=5)
     await live.entities[0].apply()
@@ -307,14 +318,19 @@ async def test_failed_post_on_checkpoint_stops_output_and_does_not_replay_on_res
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bad", [float("nan"), "1500", True])
-async def test_invalid_journal_does_not_reset_budget_or_fall_back_to_new_on(journal, bad):
+async def test_invalid_journal_allows_normal_independent_heat(journal, bad):
     live = journal.live
+    live.entities[1]._control_output = 0
     await journal.complete_first()
     journal.disk.data["pwm_coordination"]["pump"]["zones"]["climate.a"]["credit"] = bad
     await journal.reboot(offline=10)
     await live.entities[0].apply()
     assert live.registry.groups[0].reason == "restart_state_invalid"
-    assert live.state[f"{live.domain}.a"] == "off"
+    journal.advance(3600)
+    for entity in live.entities:
+        entity._control_output = 40
+        await entity.apply()
+    assert all(state == "on" for state in live.state.values())
 
 
 @pytest.mark.asyncio

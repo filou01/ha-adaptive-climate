@@ -509,7 +509,13 @@ class AdaptiveThermostat(
         pwm_registry = self.hass.data.get(DOMAIN, {}).get("pwm_coordination")
         if isinstance(pwm_registry, PWMCoordinationRegistry):
             self._pwm_coordination = pwm_registry
-            pwm_registry.bind(self)
+            previous_pwm = old_state.attributes.get("pwm_coordination", {}) if old_state else {}
+            pwm_registry.bind(
+                self,
+                independent_since_checkpoint=(
+                    isinstance(previous_pwm, dict) and previous_pwm.get("journal_reentry_blocked") is True
+                ),
+            )
 
         # Mark cycle tracker restoration complete so it can process temperature updates
         if self._cycle_tracker:

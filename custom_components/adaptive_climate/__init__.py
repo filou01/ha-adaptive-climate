@@ -773,7 +773,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     if pwm_config and pwm_config.get("enabled", False):
         from .managers.pwm_coordination import PWMCoordinationRegistry
 
-        hass.data[DOMAIN][CONF_PWM_COORDINATION] = PWMCoordinationRegistry(hass, pwm_config)
+        try:
+            hass.data[DOMAIN][CONF_PWM_COORDINATION] = PWMCoordinationRegistry(hass, pwm_config)
+        except Exception:
+            _LOGGER.exception("Cannot initialize PWM coordination; thermostats use independent control")
     hass.data[DOMAIN]["coordinator"] = coordinator
 
     conflict = check_cooling_supply_conflict(domain_config)

@@ -58,7 +58,7 @@ def test_unrecognized_overflow_and_large_balance_errors_are_rejected(overflow):
     data, entity = overflow
     row = data["zones"][entity]
     row["pulse"][2] = True
-    with pytest.raises(ValueError, match="allocation=3634.8"):
+    with pytest.raises(ValueError, match=r"allocation=3634\.8"):
         recover_overflows("test_pump", data["members"], data, data["at"])
     row["pulse"][2] = False
     row["requested"] = 1e11

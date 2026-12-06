@@ -64,7 +64,24 @@ async def test_migration_retains_legacy_and_restart_cannot_resurrect_it(journal)
     await journal.reboot(offline=10)
     await journal.live.entities[0].apply()
     assert journal.live.registry.groups[0].reason == "restart_storage_error"
-    assert journal.live.state[f"{journal.live.domain}.a"] == "off"
+    assert journal.live.registry.diagnostics("climate.a")["control_owner"] == "independent"
+    assert journal.disk.data is None
+    assert journal.live.state[f"{journal.live.domain}.a"] == "on"
+
+
+@pytest.mark.asyncio
+async def test_invalid_legacy_journal_cannot_create_a_new_file_or_marker(journal):
+    await journal.complete_first()
+    legacy = copy.deepcopy(journal.disk.data["pwm_coordination"])
+    legacy["pump"]["zones"]["climate.a"]["delivered"] += 100
+    journal.disk.learning["pwm_coordination"] = legacy
+    journal.disk.learning.pop(pwm_storage.MIGRATION_MARKER)
+    journal.disk.data = None
+    await journal.reboot(offline=10)
+    assert journal.disk.data is None
+    assert pwm_storage.MIGRATION_MARKER not in journal.disk.learning
+    assert journal.disk.learning["pwm_coordination"] == legacy
+    assert journal.live.registry.diagnostics("climate.a")["control_owner"] == "independent"
 
 
 @pytest.mark.asyncio
