@@ -1,0 +1,226 @@
+{
+  "version": 1,
+  "at": 1696504339.353956,
+  "period": 3600.0,
+  "origin_at": 1693825077.4071133,
+  "members": {
+    "climate.zone_1": 4.0,
+    "climate.zone_2": 1.0,
+    "climate.zone_3": 1.0,
+    "climate.zone_4": 1.0
+  },
+  "zones": {
+    "climate.zone_1": {
+      "at": 1696504339.353956,
+      "priority": false,
+      "priority_at": 1696503669.570274,
+      "pending_priority": false,
+      "owed_at": 1696504178.3116045,
+      "priority_count": 8,
+      "priority_latency": 34.68126803636551,
+      "blocked_count": 4,
+      "blocked_reason": null,
+      "max_deferral": 2227.2774356700247,
+      "controller": {
+        "outputs": [
+          "input_boolean.zone_1"
+        ],
+        "on": true,
+        "reconcile_off": false,
+        "switch_at": 1696503648.196455,
+        "accumulator": 0.0,
+        "accumulator_at": null,
+        "opened_at": 1696503648.196455,
+        "closed_at": null,
+        "q_at_close": 0.0
+      },
+      "credit": 738.7827040704894,
+      "allocation": 1518.0,
+      "epoch": 744,
+      "output": 40.5,
+      "signature": [
+        23.0,
+        "heat"
+      ],
+      "pulse": [
+        1518.0,
+        0.0,
+        false
+      ],
+      "next_at": 1696507248.1964622,
+      "budget_anchor_at": 1696503648.1964622,
+      "period_delivered": 691.157493961975,
+      "recovery_not_before": null,
+      "requested": 677479.1999999805,
+      "delivered": 637139.814751633,
+      "cancelled": 39600.602544295856,
+      "pending_on": false,
+      "pending_start_epoch": null,
+      "last_start_epoch": 744,
+      "last_start_at": 1696503648.1964622,
+      "allocation_started": true,
+      "last_ordinary_start_epoch": 743,
+      "suppressed_ordinary_starts": 9042,
+      "uncertain": 1743.2190906718388
+    },
+    "climate.zone_2": {
+      "at": 1696504339.353956,
+      "priority": false,
+      "priority_at": 1696370930.2755876,
+      "pending_priority": false,
+      "owed_at": 1696504130.2237113,
+      "priority_count": 8,
+      "priority_latency": 570575.1758352853,
+      "blocked_count": 6,
+      "blocked_reason": null,
+      "max_deferral": 2528.438099863939,
+      "controller": {
+        "outputs": [
+          "input_boolean.zone_2"
+        ],
+        "on": false,
+        "reconcile_off": false,
+        "switch_at": 1696503213.6273663,
+        "accumulator": 0.0,
+        "accumulator_at": null,
+        "opened_at": 1696502522.2508376,
+        "closed_at": 1696503213.6273663,
+        "q_at_close": 0.0
+      },
+      "credit": 1190.4,
+      "allocation": 1190.4,
+      "epoch": 744,
+      "output": 31.4,
+      "signature": [
+        23.0,
+        "heat"
+      ],
+      "pulse": [
+        1190.4,
+        0.0,
+        false
+      ],
+      "next_at": 1696507730.2226639,
+      "budget_anchor_at": 1696370930.2226639,
+      "period_delivered": 0.0,
+      "recovery_not_before": null,
+      "requested": 840675.599999983,
+      "delivered": 276153.74619495374,
+      "cancelled": 563331.4538050407,
+      "pending_on": false,
+      "pending_start_epoch": null,
+      "last_start_epoch": 743,
+      "last_start_at": 1696502522.2508442,
+      "allocation_started": false,
+      "last_ordinary_start_epoch": 743,
+      "suppressed_ordinary_starts": 3737,
+      "uncertain": 1142.8749669268268
+    },
+    "climate.zone_3": {
+      "at": 1696504339.353956,
+      "priority": false,
+      "priority_at": 1696209866.249811,
+      "pending_priority": false,
+      "owed_at": 1696503477.4078214,
+      "priority_count": 9,
+      "priority_latency": 37.50114934518933,
+      "blocked_count": 1,
+      "blocked_reason": "minimum_off",
+      "max_deferral": 2545.772072222084,
+      "controller": {
+        "outputs": [
+          "input_boolean.zone_3"
+        ],
+        "on": true,
+        "reconcile_off": false,
+        "switch_at": 1696503477.41536,
+        "accumulator": 0.0,
+        "accumulator_at": null,
+        "opened_at": 1696503477.41536,
+        "closed_at": null,
+        "q_at_close": 0.0
+      },
+      "credit": 1030.4436584878713,
+      "allocation": 1892.4,
+      "epoch": 744,
+      "output": 50.9,
+      "signature": [
+        23.0,
+        "heat"
+      ],
+      "pulse": [
+        1892.4,
+        0.0,
+        false
+      ],
+      "next_at": 1696505076.6242344,
+      "budget_anchor_at": 1696209876.6242344,
+      "period_delivered": 861.9385910131969,
+      "recovery_not_before": null,
+      "requested": 565609.1999999708,
+      "delivered": 266143.3047802981,
+      "cancelled": 298435.45156120835,
+      "pending_on": false,
+      "pending_start_epoch": null,
+      "last_start_epoch": 744,
+      "last_start_at": 1696503477.415365,
+      "allocation_started": true,
+      "last_ordinary_start_epoch": 744,
+      "suppressed_ordinary_starts": 3398,
+      "uncertain": 0.0
+    },
+    "climate.zone_4": {
+      "at": 1696504339.353956,
+      "priority": true,
+      "priority_at": 1696503518.4050822,
+      "pending_priority": false,
+      "owed_at": 1696500916.7672226,
+      "priority_count": 10,
+      "priority_latency": 467686.72847468406,
+      "blocked_count": 10,
+      "blocked_reason": null,
+      "max_deferral": 3123.5492375048343,
+      "controller": {
+        "outputs": [
+          "input_boolean.zone_4"
+        ],
+        "on": true,
+        "reconcile_off": false,
+        "switch_at": 1696501516.7383878,
+        "accumulator": 0.0,
+        "accumulator_at": null,
+        "opened_at": 1696501516.7383878,
+        "closed_at": null,
+        "q_at_close": 0.0
+      },
+      "credit": 812.1646561645903,
+      "allocation": 3634.8,
+      "epoch": 743,
+      "output": 99.3,
+      "signature": [
+        23.0,
+        "heat"
+      ],
+      "pulse": [
+        3634.8,
+        0.0,
+        false
+      ],
+      "next_at": 1696504130.2895477,
+      "budget_anchor_at": 1696453730.2895477,
+      "period_delivered": 2822.6155642732047,
+      "recovery_not_before": null,
+      "requested": 598201.2000000208,
+      "delivered": 466922.9894023518,
+      "cancelled": 130466.04594147955,
+      "pending_on": false,
+      "pending_start_epoch": null,
+      "last_start_epoch": 743,
+      "last_start_at": 1696501516.7383916,
+      "allocation_started": true,
+      "last_ordinary_start_epoch": 743,
+      "suppressed_ordinary_starts": 5848,
+      "uncertain": 0.0
+    }
+  }
+}

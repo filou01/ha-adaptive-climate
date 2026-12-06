@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import math
+from .pwm_journal_validation import number, validate_journal
 from typing import Any, TYPE_CHECKING
 
 from .pwm_pulse import Pulse
@@ -10,15 +10,6 @@ from .pwm_pulse import Pulse
 if TYPE_CHECKING:
     from .pwm_coordination import HAZoneAdapter
     from .pwm_load_balancing_manager import PWMLoadBalancingManager
-
-
-def number(value: Any) -> float:
-    """Reject malformed state rather than silently minting a fresh heat budget."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ValueError("Invalid PWM journal number")
-    if abs(value) > 1e12:
-        raise ValueError("PWM journal number out of bounds")
-    return float(value)
 
 
 def controller_state(adapter: HAZoneAdapter, now: float, wall: float) -> dict[str, Any]:
@@ -140,92 +131,9 @@ def snapshot(group: PWMLoadBalancingManager, now: float, wall: float) -> dict[st
 
 def restore(group: PWMLoadBalancingManager, data: dict[str, Any], now: float, wall: float) -> None:
     """Restore the same entitlement once; never replay missed offline periods."""
-    if data["version"] != 1 or data["members"] != group.members or number(data["period"]) != group._period:
-        raise ValueError("PWM journal configuration/version mismatch")
+    validate_journal(group.name, group.members, group._period, data, wall)
     saved_at = number(data["at"])
     origin = number(data["origin_at"])
-    if saved_at > wall + 5 or origin > saved_at or set(data["zones"]) != set(group.members):
-        raise ValueError("Invalid PWM journal time/membership")
-    # Validate every row before mutating any zone.
-    for row in data["zones"].values():
-        for key in ("credit", "allocation", "epoch", "output", "requested", "delivered", "cancelled", "uncertain"):
-            number(row[key])
-        if not 0 <= row["allocation"] <= group._period or any(
-            row[k] < 0 for k in ("requested", "delivered", "uncertain")
-        ):
-            raise ValueError("Invalid PWM journal balance")
-        if not math.isclose(row["requested"], row["delivered"] + row["credit"] + row["cancelled"], abs_tol=0.01):
-            raise ValueError("Inconsistent PWM journal balance")
-        if row["epoch"] != int(row["epoch"]) or row["epoch"] < -1:
-            raise ValueError("Invalid PWM epoch")
-        pulse = row["pulse"]
-        if len(pulse) != 3 or not isinstance(pulse[2], bool):
-            raise ValueError("Invalid PWM pulse")
-        if not 0 <= number(pulse[0]) <= group._period or number(pulse[1]) < 0:
-            raise ValueError("Invalid PWM pulse duration")
-        if len(row["signature"]) != 2 or not isinstance(row["signature"][1], str):
-            raise ValueError("Invalid PWM signature")
-        if row["signature"][0] is not None:
-            number(row["signature"][0])
-        if row["next_at"] is not None:
-            number(row["next_at"])
-        for key in ("budget_anchor_at", "recovery_not_before"):
-            if row.get(key) is not None:
-                number(row[key])
-        if (
-            row.get("period_delivered") is not None
-            and not 0 <= number(row["period_delivered"]) <= row["delivered"] + 0.01
-        ):
-            raise ValueError("Invalid PWM period delivery")
-        if (
-            row.get("recovery_not_before") is not None
-            and row["recovery_not_before"] > number(row.get("at", saved_at)) + group._period + 5
-        ):
-            raise ValueError("Invalid PWM recovery guard")
-        for key in ("priority", "pending_priority", "allocation_started"):
-            if not isinstance(row.get(key, False), bool):
-                raise ValueError("Invalid PWM priority flag")
-        if not isinstance(row.get("zero_revision_known", False), bool):
-            raise ValueError("Invalid PWM zero-revision provenance")
-        if row.get("zero_revision_known", False) and (
-            row["allocation"] != 0
-            or pulse[0] != 0
-            or pulse[1] != 0
-            or pulse[2]
-            or not row.get("allocation_started", False)
-            or row["epoch"] < 0
-            or row["next_at"] is None
-        ):
-            raise ValueError("Inconsistent PWM zero-revision provenance")
-        for key in ("priority_at", "owed_at", "last_start_at"):
-            if row.get(key) is not None and number(row[key]) > min(wall, number(row.get("at", saved_at))) + 5:
-                raise ValueError("Invalid PWM priority timestamp")
-        for key in ("priority_count", "blocked_count", "max_deferral"):
-            if number(row.get(key, 0)) < 0:
-                raise ValueError("Invalid PWM priority counter")
-        if row.get("priority_latency") is not None:
-            number(row["priority_latency"])
-        for key in (
-            "last_start_epoch",
-            "last_ordinary_start_epoch",
-            "pending_start_epoch",
-            "suppressed_ordinary_starts",
-        ):
-            value = row.get(key)
-            if key in row and (value is not None or key != "pending_start_epoch"):
-                number(value)
-                minimum = 0 if key in ("pending_start_epoch", "suppressed_ordinary_starts") else -1
-                if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
-                    raise ValueError("Invalid PWM start entitlement")
-                latest_epoch = int((number(row.get("at", saved_at)) - origin) // group._period)
-                if key != "suppressed_ordinary_starts" and value > latest_epoch:
-                    raise ValueError("PWM start entitlement is in the future")
-        if (
-            "last_start_epoch" in row
-            and "last_ordinary_start_epoch" in row
-            and row["last_ordinary_start_epoch"] > row["last_start_epoch"]
-        ):
-            raise ValueError("Inconsistent PWM start entitlement")
     group._origin = now - max(0.0, wall - origin)
     for entity, zone in group._zones.items():
         if entity in group.restored_members:

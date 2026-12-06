@@ -155,7 +155,8 @@ class PWMJournalStore:
                 self.learning._data[MIGRATION_MARKER] = STORAGE_VERSION
                 await durable_save(marker_store, copy.deepcopy(self.learning._data))
         self.data = copy.deepcopy(raw["pwm_coordination"])
-        self._signatures = {name: durable_signature(state) for name, state in self.data.items()}
+        # A corrupt group's payload must not prevent other groups from binding.
+        self._signatures.clear()
         return copy.deepcopy(self.data)
 
     async def async_save(self, name: str, state: dict[str, Any], critical: bool) -> None:
