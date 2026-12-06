@@ -13,6 +13,7 @@ from custom_components.adaptive_climate.managers.heater_controller import Heater
 from custom_components.adaptive_climate.managers import heater_controller as heater_module
 from custom_components.adaptive_climate.managers.pwm_pulse import prepare_pulse
 from custom_components.adaptive_climate.pid_controller import PID
+from custom_components.adaptive_climate.pid_controller.heat_loss import HeatLossPrediction
 from custom_components.adaptive_climate.pwm_coordination_config import PWM_COORDINATION_SCHEMA
 
 
@@ -204,6 +205,30 @@ def test_pid_above_setpoint_and_effective_pwm(
         assert not pid.was_clamped and raw < 0
     else:
         assert pulse.seconds > 0
+
+
+@pytest.mark.parametrize(
+    "margin,allowed", [(0.08, True), (0.20, False), (0.5, False)], ids=["useful", "subminimum", "guard"]
+)
+def test_proactive_heat_loss_respects_existing_pwm_admission(live, margin, allowed):
+    forecast = HeatLossPrediction()
+    temperature = 23 + margin
+    for step in range(7):
+        weight = forecast.weight(step * 300, temperature + (6 - step) * 0.03, 23, 0.5, 2700)
+
+    pid = PID(0, 0, 0, 1.1, out_min=0, out_max=100, cold_tolerance=0.5)
+    baseline, _ = pid.calc(temperature, 23, input_time=1000, ext_temp=-2)
+    proactive, _ = pid.calc(temperature, 23, input_time=1300, ext_temp=-2, heat_loss_weight=weight)
+    assert baseline == 0
+    assert (proactive > 0) == (margin < 0.5)
+
+    entity = live.entities[0]
+    entity._current_temp = temperature
+    entity._target_temp = 23
+    entity._control_output = round(proactive, 1)
+    entity._heater_controller.update_open_closed_times(360, 600)
+    pulse = pwm_coordination.HAZoneAdapter(entity).prepare(live.clock.now)
+    assert (pulse.seconds > 0) is allowed
 
 
 def test_low_duty_is_not_fabricated_and_credit_is_reserved(live):
