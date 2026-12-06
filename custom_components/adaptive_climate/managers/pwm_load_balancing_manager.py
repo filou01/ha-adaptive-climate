@@ -18,6 +18,7 @@ from .heater_actuation import ActuationResult
 from .pwm_load_balancing_optimizer import Schedule, ZoneRequest, measure, plan
 from .pwm_pulse import Pulse
 from .pwm_runtime_planner import RuntimeWindow, measure_windows, repair_windows
+from .pwm_storage import PWMStoreStopping
 from ..helpers.hydraulic_metrics import HydraulicTracker
 
 _LOGGER = logging.getLogger(__name__)
@@ -131,6 +132,7 @@ class PWMLoadBalancingManager:
         self.restored_members: set[str] = set()
         self.on_checkpoint_failure: Callable[[], Awaitable[None]] | None = None
         self._lock = asyncio.Lock()
+        self._stopping = False
         self._cancel: Callable[[], None] | None = None
         self._generation = 0
         self._origin: float | None = None
@@ -209,6 +211,14 @@ class PWMLoadBalancingManager:
         self.invalidate(entity_id)
         self._zones.pop(entity_id, None)
         self.fail("member_removed")
+
+    def stop_scheduling(self) -> None:
+        """Freeze scheduling, letting a submitted command finish normally."""
+        self._stopping = True
+        self._generation += 1
+        if self._cancel is not None:
+            self._cancel()
+            self._cancel = None
 
     def fail(self, reason: str, release: bool = True) -> None:
         """Cancel ownership first. Do not manufacture OFF/ON edges on handoff."""
@@ -478,13 +488,16 @@ class PWMLoadBalancingManager:
 
     async def update(self, entity_id: str, reason: str = "control") -> bool:
         """Return True only while this group owns the normal output path."""
-        if self.mode != "active" or entity_id not in self._zones:
+        if self._stopping or self.mode != "active" or entity_id not in self._zones:
             return False
         try:
             async with self._lock:
-                if self.mode != "active":
+                if self._stopping or self.mode != "active":
                     return False
                 await self._reconcile(reason)
+        except PWMStoreStopping:
+            # The next checkpoint is made on FINAL_WRITE, after STOP returns.
+            self.stop_scheduling()
         except PWMCheckpointError:
             _LOGGER.exception("PWM group %s cannot persist restart state", self.name)
             self.fail("restart_storage_error", release=False)
@@ -501,6 +514,8 @@ class PWMLoadBalancingManager:
             try:
                 self.checkpoint_critical = critical
                 await self.checkpoint()
+            except PWMStoreStopping:
+                raise
             except Exception as err:
                 raise PWMCheckpointError from err
 
@@ -674,7 +689,13 @@ class PWMLoadBalancingManager:
                 was_continuous = zone.pulse.continuous
                 zone.pending_on = on
                 zone.pending_start_epoch = self.period_epoch(self._now()) if on else None
-                await self.save_checkpoint()
+                try:
+                    await self.save_checkpoint()
+                except PWMStoreStopping:
+                    # The pre-ON barrier never ran, so no command was issued.
+                    zone.pending_on = False
+                    zone.pending_start_epoch = None
+                    raise
                 if version != zone.version or generation != self._generation:
                     zone.pending_on = False
                     zone.pending_start_epoch = None
