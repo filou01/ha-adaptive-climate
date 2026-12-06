@@ -124,6 +124,30 @@ async def main():
         hass.state = CoreState.stopping
         await rejected({"revision": 6})  # HA defers this; no ON may rely on it.
         assert json.loads(path.read_text())["data"] == {"revision": 5}
+
+        # Test the dedicated Store against HA's actual event ordering. The
+        # paused write must neither fail the group nor override the final snapshot.
+        dedicated = module.create_store(hass, module.STORAGE_KEY, 1)
+        dedicated_path = Path(directory) / ".storage" / module.STORAGE_KEY
+        hass.set_state(CoreState.running)
+        await module.durable_save(dedicated, {"revision": 1})
+
+        async def stop(_event):
+            try:
+                await module.durable_save(dedicated, {"revision": 2})
+            except module.PWMStoreStopping:
+                pass
+            else:
+                raise AssertionError("STOP checkpoint must be superseded by FINAL_WRITE")
+            assert json.loads(dedicated_path.read_text())["data"] == {"revision": 1}
+
+        async def final_write(_event):
+            await module.durable_save(dedicated, {"revision": 3})
+
+        hass.bus.async_listen_once("homeassistant_stop", stop)
+        hass.bus.async_listen_once("homeassistant_final_write", final_write)
+        await asyncio.wait_for(hass.async_stop(), 15)
+        assert json.loads(dedicated_path.read_text())["data"] == {"revision": 3}
         print(
             json.dumps(
                 {
@@ -133,6 +157,7 @@ async def main():
                     "enospc_fault_injection": "PASS",
                     "cancelled_executor_write_drained": "PASS",
                     "shutdown_deferred_write_rejected": "PASS",
+                    "dedicated_shutdown_final_write_acknowledged": "PASS",
                     "real_permission_failure": permission_result,
                     "exact_payload_acknowledgement": "PASS",
                     "template_yaml_schema": "PASS",

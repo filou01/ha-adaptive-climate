@@ -1051,6 +1051,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     # Register shutdown handler for manifold + water temperature state persistence
     async def _async_save_state_on_shutdown(event):
         """Save manifold and water temperature state on Home Assistant shutdown."""
+        registry = hass.data.get(DOMAIN, {}).get(CONF_PWM_COORDINATION)
+        if registry is not None:
+            registry.stop_scheduling()
         manifold_registry = hass.data.get(DOMAIN, {}).get("manifold_registry")
         learning_store = hass.data.get(DOMAIN, {}).get("learning_store")
 
@@ -1063,16 +1066,24 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 _LOGGER.error("Failed to save manifold state on shutdown: %s", e)
 
         await async_save_water_temp_state_now(hass)
-        registry = hass.data[DOMAIN].get(CONF_PWM_COORDINATION)
-        if registry is not None:
-            try:
-                await registry.async_save()
-            except Exception:
-                _LOGGER.exception("Failed to save PWM restart state at shutdown")
+
+    async def _async_save_final_pwm_state(event):
+        """Persist after Core stops deferring Store writes."""
+        registry = hass.data.get(DOMAIN, {}).get(CONF_PWM_COORDINATION)
+        if registry is None:
+            return
+        registry.stop_scheduling()
+        try:
+            await registry.async_save()
+        except Exception:
+            _LOGGER.exception("Failed to save PWM restart state during Home Assistant final write")
 
     # Listen for HA stop event
     shutdown_unsub = hass.bus.async_listen_once("homeassistant_stop", _async_save_state_on_shutdown)
     hass.data[DOMAIN]["shutdown_unsub"] = shutdown_unsub
+    hass.data[DOMAIN]["pwm_final_write_unsub"] = hass.bus.async_listen_once(
+        "homeassistant_final_write", _async_save_final_pwm_state
+    )
 
     _LOGGER.info("Adaptive Climate integration setup complete")
     return True
@@ -1100,6 +1111,7 @@ async def async_unload(hass: HomeAssistant) -> bool:
     _LOGGER.info("Unloading Adaptive Climate integration")
     pwm_registry = hass.data[DOMAIN].get(CONF_PWM_COORDINATION)
     if pwm_registry is not None:
+        pwm_registry.stop_scheduling()
         try:
             await pwm_registry.async_save()
         except Exception:
@@ -1142,6 +1154,9 @@ async def async_unload(hass: HomeAssistant) -> bool:
             shutdown_unsub()
         except Exception as e:
             _LOGGER.warning("Error cancelling shutdown listener: %s", e)
+    pwm_final_write_unsub = hass.data[DOMAIN].get("pwm_final_write_unsub")
+    if pwm_final_write_unsub is not None:
+        pwm_final_write_unsub()
 
     # Save manifold state on unload
     manifold_registry = hass.data[DOMAIN].get("manifold_registry")

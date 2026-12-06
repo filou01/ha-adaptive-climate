@@ -168,6 +168,7 @@ class PWMCoordinationRegistry:
         self._store: LearningDataStore | None = None
         self._journal: Any = None
         self._initialization_lock = asyncio.Lock()
+        self._stopping = False
         self._journals: dict[str, Any] = {}
         self._by_entity: dict[str, PWMLoadBalancingManager] = {}
         self._adapters: dict[str, HAZoneAdapter] = {}
@@ -294,6 +295,12 @@ class PWMCoordinationRegistry:
                 async with group._lock:
                     await group.save_checkpoint()
 
+    def stop_scheduling(self) -> None:
+        """Invalidate deferred coordination at HA STOP, before the final write."""
+        self._stopping = True
+        for group in self.groups:
+            group.stop_scheduling()
+
     def _schedule_later(self, delay: float, action: Callable[[], None]) -> Callable[[], None]:
         """Keep timer work and scheduler state on the HA event loop."""
 
@@ -401,6 +408,8 @@ class PWMCoordinationRegistry:
                 if affected is not None and affected.mode != "fallback":
                     affected.fail("entity ID changed; reload coordination configuration")
         group = self._by_entity.get(entity_id)
+        if group is not None and (self._stopping or group._stopping):
+            return True
         owned_at_entry = group is not None and group.mode == "active"
         adapter = self._adapters.get(entity_id)
         if group is not None and adapter is not None:

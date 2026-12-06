@@ -11,6 +11,10 @@ STORAGE_VERSION = 1
 MIGRATION_MARKER = "pwm_coordination_migrated"
 
 
+class PWMStoreStopping(RuntimeError):
+    """The acknowledged write must run during HA's final-write stage."""
+
+
 async def durable_save(store: Any, data: dict[str, Any]) -> None:
     """Keep the writer lock until an executor-backed write really finishes.
 
@@ -40,6 +44,7 @@ def create_store(hass: Any, key: str, version: int) -> Any:
     shutdown saves, and cancellation; returning without a write is not success.
     No custom filesystem access or delayed save is used.
     """
+    from homeassistant.core import CoreState
     from homeassistant.helpers.storage import Store
 
     if not callable(getattr(Store, "_async_write_data", None)):
@@ -56,6 +61,10 @@ def create_store(hass: Any, key: str, version: int) -> Any:
             self._last_successful_payload = data.get("data")
 
         async def async_save(self, data: Any) -> None:
+            if self.key == STORAGE_KEY and self.hass.state is CoreState.stopping:
+                # HA would queue this payload for FINAL_WRITE. Leave the slot
+                # empty so only the newest, frozen snapshot can be committed.
+                raise PWMStoreStopping(self.key)
             completed = self._completed_writes
             await super().async_save(data)
             if self._completed_writes == completed or self._last_successful_payload is not data:
