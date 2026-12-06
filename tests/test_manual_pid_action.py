@@ -7,10 +7,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from homeassistant.components.climate import HVACMode
-from homeassistant.exceptions import ServiceValidationError
 
 from custom_components.adaptive_climate.climate_pid_services import ClimatePIDServicesMixin
 from custom_components.adaptive_climate.const import PIDChangeReason, PIDGains
+from custom_components.adaptive_climate.managers import pid_tuning
 from custom_components.adaptive_climate.managers.pid_gains_manager import PIDGainsManager
 from custom_components.adaptive_climate.managers.pid_tuning import PIDTuningManager
 from custom_components.adaptive_climate.pid_controller import PID
@@ -75,7 +75,11 @@ async def test_manual_gains_apply_persist_and_roll_back(zone, values):
     "values",
     [{}, {"kp": 4, "ke": "broken"}, {"ki": None}, {"kp": True}, {"ki": -1}, {"kd": float("nan")}, {"ke": "inf"}],
 )
-async def test_invalid_manual_gains_have_no_side_effects(zone, values):
+async def test_invalid_manual_gains_have_no_side_effects(zone, values, monkeypatch):
+    class ServiceValidationError(Exception):
+        pass
+
+    monkeypatch.setattr(pid_tuning, "ServiceValidationError", ServiceValidationError)
     entity, _, initial, control = zone
     with pytest.raises(ServiceValidationError):
         await entity.async_set_pid(**values)
