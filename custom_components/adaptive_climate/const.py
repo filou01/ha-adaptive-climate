@@ -731,6 +731,7 @@ ACTUATOR_MAINTENANCE_DUE_PCT = 90  # Critical threshold - maintenance due
 CONF_CONTACT_SENSORS = "contact_sensors"
 CONF_CONTACT_ACTION = "contact_action"
 CONF_CONTACT_DELAY = "contact_delay"
+CONF_CONTACT_RESUME_DELAY = "contact_resume_delay"
 CONF_CONTACT_LEARNING_GRACE = "contact_learning_grace"
 
 # Humidity detection configuration

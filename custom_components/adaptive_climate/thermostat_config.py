@@ -134,6 +134,7 @@ class AdaptiveThermostatConfig:
     contact_sensors: list[str] | None = None
     contact_action: str = CONTACT_ACTION_PAUSE
     contact_delay: int = DEFAULT_CONTACT_DELAY
+    contact_resume_delay_seconds: float = 0
 
     # ── Humidity detection ────────────────────────────────────────────────────
     humidity_spike_threshold: float = DEFAULT_HUMIDITY_SPIKE_THRESHOLD

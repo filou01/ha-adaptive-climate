@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+import math
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -63,6 +65,19 @@ def build_state_attributes(thermostat: SmartThermostat) -> dict[str, Any]:
         "_cycle_active": thermostat._heater_controller.cycle_active if thermostat._heater_controller else False,
         "_has_demand": thermostat._heater_controller.has_demand if thermostat._heater_controller else False,
     }
+
+    contact = getattr(thermostat, "_contact_sensor_handler", None)
+    if contact is not None and getattr(contact, "resume_settling", None) is not None:
+        delay = contact.resume_delay_seconds
+        if isinstance(delay, (int, float)) and delay > 0:
+            remaining = contact.resume_remaining()
+            attrs["contact_resume_settling"] = contact.resume_settling
+            attrs["contact_resume_delay_seconds"] = delay
+            attrs["contact_resume_remaining_seconds"] = math.ceil(remaining)
+            if contact.resume_settling:
+                attrs["contact_resume_until"] = (dt_util.utcnow() + timedelta(seconds=remaining)).isoformat()
+                if getattr(thermostat.hvac_mode, "value", thermostat.hvac_mode) == "heat" and remaining > 0:
+                    attrs["heating_pause_reason"] = "contact_resume_settling"
 
     # PID history — serialise as mode-keyed dict so cooling history survives (M10).
     from .pwm_coordination import PWMCoordinationRegistry

@@ -8,11 +8,14 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from enum import Enum
+import time
 from typing import Any
 
 from homeassistant.util import dt as dt_util
 
 from ..const import CONTACT_CLAMP_DELTA
+
+MIN_SHORT_VENTILATION_SECONDS = 60
 
 
 class ContactAction(Enum):
@@ -39,6 +42,7 @@ class ContactSensorHandler:
         action: ContactAction = ContactAction.PAUSE,
         frost_protection_temp: float = 5.0,
         learning_grace_seconds: int = 0,
+        resume_delay_seconds: float = 0,
     ):
         """Initialize contact sensor handler.
 
@@ -48,12 +52,17 @@ class ContactSensorHandler:
             action: Action to take (PAUSE or FROST_PROTECTION)
             frost_protection_temp: Temperature for frost protection mode (°C)
             learning_grace_seconds: Grace period after startup to allow learning (seconds)
+            resume_delay_seconds: Heating pause duration after confirmed closure (seconds)
         """
         self.contact_sensors = contact_sensors
         self.contact_delay_seconds = contact_delay_seconds
         self.action = action
         self.frost_protection_temp = frost_protection_temp
         self.learning_grace_seconds = learning_grace_seconds
+        self.resume_delay_seconds = resume_delay_seconds if action == ContactAction.PAUSE else 0
+        self.resume_deadline: float | None = None
+        self._pause_on_reopen = False
+        self.temperature_at_close: float | None = None
 
         # Track when contacts opened
         self._contact_opened_at: datetime | None = None
@@ -63,11 +72,20 @@ class ContactSensorHandler:
         # Track when handler was created (for grace period)
         self._created_at: datetime | None = None
 
-    def update_contact_states(self, contact_states: dict[str, bool], current_time: datetime | None = None):
+    def update_contact_states(
+        self,
+        contact_states: dict[str, bool | None],
+        current_time: datetime | None = None,
+        *,
+        heating_mode: bool = False,
+        heating_active: bool = False,
+        contact_paused: bool = False,
+        temperature: float | None = None,
+    ) -> None:
         """Update contact sensor states.
 
         Args:
-            contact_states: Dictionary mapping sensor entity_id to state (True=open, False=closed)
+            contact_states: Sensor states with True for open, False for closed and None for unknown
             current_time: Current datetime (defaults to now, used for testing)
         """
         if current_time is None:
@@ -84,16 +102,53 @@ class ContactSensorHandler:
 
         # Aggregate: ANY sensor open means contact is open
         any_open = len(self._open_sensor_ids) > 0
+        settling_enabled = heating_mode and self.resume_delay_seconds > 0
 
         # Track state changes
         if any_open and not self._any_contact_open:
             # Transition from closed to open
             self._contact_opened_at = current_time
             self._any_contact_open = True
+            self._pause_on_reopen = settling_enabled and self.resume_deadline is not None
+            self.finish_resume_settling()
         elif not any_open and self._any_contact_open:
+            if settling_enabled and not all(contact_states.get(sensor) is False for sensor in self.contact_sensors):
+                # Preserve known-open provenance until every contact confirms closure.
+                return
+            if (
+                settling_enabled
+                and self._contact_opened_at is not None
+                and not self.get_grace_time_remaining(current_time)
+            ):
+                elapsed = (current_time - self._contact_opened_at).total_seconds()
+                short_ventilation = not heating_active and elapsed >= MIN_SHORT_VENTILATION_SECONDS
+                if contact_paused or self._pause_on_reopen or short_ventilation:
+                    self.resume_deadline = time.monotonic() + self.resume_delay_seconds
+                    self.temperature_at_close = temperature
             # Transition from open to closed
             self._contact_opened_at = None
             self._any_contact_open = False
+            self._pause_on_reopen = False
+
+    def resume_remaining(self) -> float:
+        if self.resume_deadline is None:
+            return 0
+        return max(0, self.resume_deadline - time.monotonic())
+
+    @property
+    def resume_settling(self) -> bool:
+        # Keep the gate until the new PID output has actually been calculated.
+        return self.resume_deadline is not None
+
+    def finish_resume_settling(self) -> None:
+        self.resume_deadline = None
+
+    def restore_resume_settling(self, seconds: float) -> None:
+        """Restore only the unelapsed part of a previously confirmed closure."""
+        # At boot some contact entities may not have reported yet. The
+        # persisted deadline belongs to a closure confirmed in the last run.
+        if not self._any_contact_open and 0 < seconds <= self.resume_delay_seconds:
+            self.resume_deadline = time.monotonic() + seconds
 
     def is_any_contact_open(self) -> bool:
         """Check if any contact sensor is currently open.
@@ -140,6 +195,8 @@ class ContactSensorHandler:
         # No action if no contact is open
         if not self._any_contact_open or self._contact_opened_at is None:
             return False
+        if self._pause_on_reopen:
+            return True
 
         # Check if delay has elapsed
         delay_end = self._contact_opened_at + timedelta(seconds=self.contact_delay_seconds)

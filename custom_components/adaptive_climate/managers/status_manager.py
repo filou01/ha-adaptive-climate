@@ -164,7 +164,7 @@ class StatusManager:
             "overrides": overrides,
         }
 
-    def is_paused(self, hvac_mode: str | None = None) -> bool:
+    def is_paused(self, hvac_mode: str | None = None, *, ignore_contact_resume: bool = False) -> bool:
         """Check if heating/cooling should be paused.
 
         Note: This only checks contact sensors and humidity detection.
@@ -176,7 +176,7 @@ class StatusManager:
         Returns:
             True if any pause mechanism is active
         """
-        return self._pause_detector.is_control_paused(hvac_mode)
+        return self._pause_detector.is_control_paused(hvac_mode, ignore_contact_resume=ignore_contact_resume)
 
 
 def format_iso8601(dt: datetime) -> str:

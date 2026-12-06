@@ -259,6 +259,8 @@ class AdaptiveThermostat(
 
         # Contact sensors (window/door open detection)
         self._contact_sensor_handler = None
+        self._contact_resume_unsub = None
+        self._contact_resume_stopping = False
         if config.contact_sensors:
             contact_action = config.contact_action
             contact_delay = config.contact_delay  # Already int (seconds) from schema
@@ -273,6 +275,7 @@ class AdaptiveThermostat(
                 contact_sensors=config.contact_sensors,
                 contact_delay_seconds=contact_delay,
                 action=action_enum,
+                resume_delay_seconds=config.contact_resume_delay_seconds,
             )
             _LOGGER.info(
                 "%s: Contact sensors configured: %s (action=%s, delay=%ds)",
@@ -504,6 +507,14 @@ class AdaptiveThermostat(
         old_state = await self.async_get_last_state()
         state_restorer = StateRestorer(self)
         state_restorer.restore(old_state)
+        handler = self._contact_sensor_handler
+        if old_state and handler is not None and handler.resume_delay_seconds > 0 and self.hvac_mode == HVACMode.HEAT:
+            saved_until = old_state.attributes.get("contact_resume_until")
+            if isinstance(saved_until, str):
+                until = dt_util.parse_datetime(saved_until)
+                if until is not None and until.tzinfo is not None:
+                    handler.restore_resume_settling((until - dt_util.utcnow()).total_seconds())
+                    self._schedule_contact_resume()
         from .managers.pwm_coordination import PWMCoordinationRegistry
 
         pwm_registry = self.hass.data.get(DOMAIN, {}).get("pwm_coordination")
@@ -643,6 +654,7 @@ class AdaptiveThermostat(
         This method saves learning data and unregisters the zone from the
         coordinator to ensure clean removal and prevent stale zone data.
         """
+        self._stop_contact_resume_timer()
         if isinstance(getattr(self, "_pwm_coordination", None), PWMCoordinationRegistry):
             self._pwm_coordination.remove(self.entity_id)
         await super().async_will_remove_from_hass()
@@ -789,6 +801,13 @@ class AdaptiveThermostat(
             )
             # Initialize contact sensor states on startup
             self._update_contact_sensor_states()
+            if (
+                isinstance(self._contact_sensor_handler, ContactSensorHandler)
+                and self._contact_sensor_handler.resume_delay_seconds > 0
+            ):
+                self.async_on_remove(
+                    self.hass.bus.async_listen_once("homeassistant_stop", self._stop_contact_resume_timer)
+                )
 
         # Humidity sensor listener (shower/bathroom humidity spike detection)
         if self._humidity_detector and self._humidity_sensor_entity_id:

@@ -119,6 +119,11 @@ class ControlOutputManager:
         """
         self._last_pid_calc_time = None
 
+    def resume_after_contact_pause(self) -> None:
+        """Use a fresh PID time and measurement baseline, preserving the integral."""
+        self.reset_calc_timing()
+        self._pid_controller.clear_samples()
+
     async def calc_output(self, is_temp_sensor_update: bool = False) -> float:
         """Calculate PID control output.
 

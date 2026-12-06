@@ -11,7 +11,7 @@ import time
 from homeassistant.components.climate import HVACMode
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, UNDERSHOOT_SATURATION_FRACTION, PIDChangeReason
+from .const import DEFAULT_FROST_PROTECTION_TEMP, DOMAIN, UNDERSHOOT_SATURATION_FRACTION, PIDChangeReason
 from .managers.events import TemperatureUpdateEvent
 from .managers.pid_tuning import calculate_physics_gains
 
@@ -34,10 +34,21 @@ class ClimateControlMixin:
         )
 
     async def _async_control_heating(
-        self, time_func: object = None, calc_pid: object = False, is_temp_sensor_update: bool = False
+        self, time_func: object = None, calc_pid: object = False, is_temp_sensor_update: bool = False,
+        *, contact_resume_deadline: float | None = None,
     ) -> object:
         """Run PID controller, optional autotune for faster integration"""
         async with self._temp_lock:
+            contact = getattr(self, "_contact_sensor_handler", None)
+            settling = getattr(contact, "resume_settling", False) is True
+            if contact_resume_deadline is not None and (
+                self._contact_resume_stopping or not settling or contact.resume_deadline != contact_resume_deadline
+            ):
+                return
+            resume_due = settling and (
+                contact.resume_remaining() <= 0
+                or (self._current_temp is not None and self._current_temp <= DEFAULT_FROST_PROTECTION_TEMP)
+            )
             if not self._active and None not in (self._current_temp, self._target_temp):
                 self._active = True
                 _LOGGER.info(
@@ -48,6 +59,9 @@ class ClimateControlMixin:
                 )
 
             if not self._active or self._hvac_mode == HVACMode.OFF:
+                if resume_due:
+                    contact.finish_resume_settling()
+                    self._cancel_contact_resume_timer()
                 if self._force_off_state and self._hvac_mode == HVACMode.OFF and self._is_device_active:
                     _LOGGER.debug(
                         "%s: %s is active while HVAC mode is %s. Turning it OFF.",
@@ -76,7 +90,11 @@ class ClimateControlMixin:
 
             # Unified pause check (contact sensors, humidity detection, etc.)
             hvac_mode_str = self._hvac_mode.value if self._hvac_mode else None
-            if self._status_manager.is_paused(hvac_mode_str):
+            paused = (
+                self._status_manager.is_paused(hvac_mode_str, ignore_contact_resume=True)
+                if resume_due else self._status_manager.is_paused(hvac_mode_str)
+            )
+            if paused:
                 _LOGGER.info("%s: Heating paused", self.entity_id)
 
                 # Detect not-paused → paused transition for contact sensor pause.
@@ -84,7 +102,7 @@ class ClimateControlMixin:
                 # immediately on sensor open, so accumulated duty from before the door
                 # opened is not discarded during the delay window.
                 contact_paused_now = bool(
-                    self._contact_sensor_handler and self._contact_sensor_handler.should_take_action()
+                    (settling and hvac_mode_str == "heat") or (contact and contact.should_take_action())
                 )
                 if contact_paused_now and not self._contact_was_paused:
                     if self._heater_controller is not None:
@@ -153,6 +171,9 @@ class ClimateControlMixin:
             # pause (after a re-open) is correctly detected as a fresh transition.
             self._contact_was_paused = False
 
+            if resume_due:
+                self._control_output_manager.resume_after_contact_pause()
+
             if self._sensor_stall != 0 and time.monotonic() - self._last_sensor_update > self._sensor_stall:
                 # sensor not updated for too long, considered as stall, set to safety level
                 self._control_output = self._output_safety
@@ -178,6 +199,7 @@ class ClimateControlMixin:
                 # detector looks for, and the resulting Ki boosts take weeks to unwind.
                 if (
                     self._hvac_mode == HVACMode.HEAT
+                    and not settling
                     and not self.water_temp_learning_gate_active
                     and coordinator
                     and self._zone_id
@@ -329,10 +351,22 @@ class ClimateControlMixin:
                             self._heater_controller.abort_active_cycle()
                         if self._cycle_tracker:
                             self._cycle_tracker.abort_cycle("night_setback_started")
+            if resume_due:
+                contact.finish_resume_settling()
+                self._cancel_contact_resume_timer()
+                registry = getattr(self, "_pwm_coordination", None)
+                _LOGGER.info(
+                    "%s: Contact settling finished at %s (close: %s, configured delay: %.0f s), "
+                    "output=%s, control=%s",
+                    self.entity_id, self._current_temp, contact.temperature_at_close, contact.resume_delay_seconds,
+                    self._control_output,
+                    "coordinated" if registry is not None and registry.owns(self.entity_id) else "independent",
+                )
             await self.set_control_value()
 
             # Record Ke observation if at steady state
-            self._maybe_record_ke_observation()
+            if not settling:
+                self._maybe_record_ke_observation()
 
             # Update control time for humidity integral decay calculation
             self._last_control_time = time.monotonic()
