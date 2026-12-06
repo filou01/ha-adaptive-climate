@@ -156,6 +156,46 @@ def test_low_duty_is_not_fabricated_and_credit_is_reserved(live):
     assert heater.duty_accumulator_seconds == 600
 
 
+@pytest.mark.parametrize(
+    ("period", "actuation", "output", "seconds", "continuous"),
+    [
+        (3600, 120, 99.3, 3600, False),
+        (3600, 120, 100, 3600, True),
+        (3600, 120, 0, 0, False),
+        (3600, 120, -5, 0, False),
+        (3600, 0, 99.3, 3000, False),
+        (1800, 60, 99.9, 1800, False),
+        (7200, 120, 40, 2940, False),
+    ],
+)
+def test_pulse_duration_respects_electrical_period(live, period, actuation, output, seconds, continuous):
+    heater = live.entities[0]._heater_controller
+    heater._pwm = heater._pwm_controller._pwm = period
+    heater._valve_actuation_time = heater._pwm_controller._valve_actuation_time = actuation
+    pulse = prepare_pulse(heater, output, live.clock.now)
+    assert pulse.seconds == pytest.approx(seconds)
+    assert pulse.continuous is continuous
+
+
+@pytest.mark.asyncio
+async def test_live_high_output_revision_does_not_reserve_or_start_twice(live):
+    entity, other = live.entities
+    other._control_output = 0
+    entity._control_output = 99.3
+    await entity.apply()
+    group = live.registry.groups[0]
+    zone = group._zones[entity.entity_id]
+    assert zone.allocation == zone.requested == 3600
+    assert live.state[f"{live.domain}.a"] == "on"
+
+    live.clock.now += 20
+    entity._control_output = 99.9
+    await entity.apply()
+    assert zone.allocation == zone.requested == group._period
+    assert zone.requested == pytest.approx(zone.delivered + zone.credit + zone.cancelled_balance)
+    assert len(live.commands) == 1
+
+
 @pytest.mark.asyncio
 async def test_unavailable_relay_never_runs_speculative_on(live):
     live.state[f"{live.domain}.a"] = "unavailable"
