@@ -178,8 +178,20 @@ class TestSensorDiscoveryPayload:
             patch("custom_components.adaptive_climate.climate_setup.discovery") as mock_discovery,
             patch("custom_components.adaptive_climate.climate_setup.entity_platform") as mock_ep,
         ):
-            mock_ep.current_platform.get.return_value = MagicMock()
+            platform = mock_ep.current_platform.get.return_value
             await async_setup_platform(hass, config, MagicMock())
+
+        services = {call.args[0]: call.args[1:] for call in platform.async_register_entity_service.call_args_list}
+        assert "reset_pid_to_physics" not in services
+        schema, handler = services["set_pid_gain"]
+        assert handler == "async_set_pid"
+        assert vol.Schema(schema)({"kp": 4.125}) == {"kp": 4.125}
+        assert vol.Schema(schema)({"kp": 20, "ki": 12, "kd": 1.7, "ke": 0.5}) == {
+            "kp": 20,
+            "ki": 12,
+            "kd": 1.7,
+            "ke": 0.5,
+        }
 
         # discovery.async_load_platform must have been called (via hass.async_create_task)
         assert mock_discovery.async_load_platform.called, (

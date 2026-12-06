@@ -560,6 +560,11 @@ async def async_setup_platform(hass: HomeAssistant, config: ConfigType, async_ad
         )
 
     # Register public entity services (always available)
+    platform.async_register_entity_service(
+        "set_pid_gain",
+        {vol.Optional(gain): vol.Any(int, float, str) for gain in ("kp", "ki", "kd", "ke")},
+        "async_set_pid",
+    )
     platform.async_register_entity_service(  # type: ignore
         "delete_pid_history",
         {

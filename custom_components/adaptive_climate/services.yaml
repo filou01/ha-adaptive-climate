@@ -1,3 +1,46 @@
+set_pid_gain:
+  name: Set PID Gain
+  description: >-
+    Updates one or more PID gains for the active heating or cooling mode and saves the values
+    across restarts. When the thermostat is off, updates heating gains.
+  target:
+    entity:
+      integration: adaptive_climate
+      domain: climate
+  fields:
+    kp:
+      name: Proportional gain
+      example: 20
+      selector:
+        number:
+          min: 0
+          step: any
+          mode: box
+    ki:
+      name: Integral gain
+      example: 12
+      selector:
+        number:
+          min: 0
+          step: any
+          mode: box
+    kd:
+      name: Derivative gain
+      example: 1.7
+      selector:
+        number:
+          min: 0
+          step: any
+          mode: box
+    ke:
+      name: Outdoor compensation gain
+      example: 0.5
+      selector:
+        number:
+          min: 0
+          step: any
+          mode: box
+
 reset_pid_to_physics:
   name: Reset PID to Physics Defaults
   description: >-
