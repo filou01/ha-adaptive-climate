@@ -77,6 +77,26 @@ def restore_controller(adapter: HAZoneAdapter, row: dict[str, Any], now: float, 
         pipeline._q_at_close = max(0.0, q_at_close)
 
 
+def seed_reconfigured_controller(adapter: HAZoneAdapter, row: dict[str, Any] | None, now: float, wall: float) -> None:
+    """Keep a verified output's edge or start a full minimum-time guard for its observed state."""
+    state = row["controller"] if row is not None else None
+    if (
+        row is not None
+        and state is not None
+        and state["outputs"] == list(adapter.outputs)
+        and state["on"] == adapter.active()
+        and state["switch_at"] is not None
+        and not row["pending_on"]
+        and not state.get("reconcile_off", False)
+    ):
+        restore_controller(adapter, row, now, wall)
+    else:
+        adapter.entity._set_last_heat_cycle_time(now)
+        adapter.entity._set_time_changed(now)
+
+    adapter.entity._heater_controller.reset_duty_accumulator()
+
+
 def snapshot(group: PWMLoadBalancingManager, now: float, wall: float) -> dict[str, Any]:
     rows = {}
     for entity, zone in group._zones.items():

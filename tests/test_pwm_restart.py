@@ -59,7 +59,7 @@ async def journal(live, monkeypatch):
     monkeypatch.setattr(pwm_storage, "create_store", lambda hass, key, version: DiskStore(key))
 
     class Restart:
-        async def reboot(self, offline=0, bind_all=True):
+        async def reboot(self, offline=0, bind_all=True, *, independent=(), period=None):
             old = live.entities
             live.registry.close()
             wall.seconds += offline
@@ -75,8 +75,11 @@ async def journal(live, monkeypatch):
                 entity._control_output = previous._control_output
                 entity.hvac_mode = previous.hvac_mode
                 entity._pwm_coordination = live.registry
+                if period is not None:
+                    entity._pwm = entity._heater_controller._pwm = period
+                    entity._heater_controller._pwm_controller._pwm = period
             for entity in live.entities if bind_all else live.entities[:1]:
-                live.registry.bind(entity)
+                live.registry.bind(entity, independent_since_checkpoint=entity.entity_id in independent)
 
         def advance(self, seconds):
             wall.seconds += seconds
@@ -95,6 +98,143 @@ async def journal(live, monkeypatch):
     helper.live, helper.disk, helper.wall = live, disk, wall
     await helper.reboot()
     return helper
+
+
+def add_room(journal, name, state="off"):
+    live = journal.live
+    entity_id = f"climate.{name}"
+    live.config["groups"][0]["zones"].append({"entity": entity_id, "hydraulic_weight": 1})
+    live.state[f"{live.domain}.{name}"] = state
+    room = Entity(entity_id, live.entities[0].hass, live.domain)
+    room._control_output = 0.0
+    live.entities.append(room)
+    return room
+
+
+@pytest.mark.asyncio
+async def test_four_to_five_room_restart_rebuilds_budgets_and_keeps_guards_and_learning(journal):
+    live = journal.live
+    add_room(journal, "c")
+    add_room(journal, "d")
+    await journal.reboot()
+    live.entities[1]._control_output = 0.0
+    journal.advance(600)
+    await live.entities[0].apply()
+    assert live.state[f"{live.domain}.a"] == "on"
+    journal.advance(60)
+    await live.registry.async_save()
+    old = journal.disk.data["pwm_coordination"]["pump"]
+    assert len(old["zones"]) == 4 and old["zones"]["climate.a"]["credit"] > 0
+    learning = copy.deepcopy(journal.disk.learning)
+    learning["zones"]["a"] = {"cycle_history": [{"heating_duration": 480}], "validation_state": "learning"}
+    journal.disk.learning = copy.deepcopy(learning)
+
+    bedroom = add_room(journal, "bedroom")
+    bedroom._control_output = 40.0
+    live.entities[0]._control_output = 0.0
+    commands = len(live.commands)
+    await journal.reboot(offline=10)
+
+    group = live.registry.groups[0]
+    assert group.mode == "active" and len(group._zones) == 5
+    assert live.registry.diagnostics("climate.bedroom")["recovery_status"] == "reconfigured"
+    assert group._zones["climate.a"].credit == pytest.approx(-70)
+    assert group._zones["climate.bedroom"].requested == 0
+    await live.registry.async_save()
+    saved = journal.disk.data["pwm_coordination"]["pump"]
+    assert set(saved["zones"]) == set(saved["members"]) == set(group.members)
+    assert journal.disk.learning == learning
+    assert journal.store.get_zone_data("a") == learning["zones"]["a"]
+
+    await live.entities[-1].apply()
+    journal.advance(599)
+    await live.entities[-1].apply()
+    assert len(live.commands) == commands
+    journal.advance(1)
+    await live.entities[-1].apply()
+    assert live.state[f"{live.domain}.bedroom"] == "on"
+    assert live.state[f"{live.domain}.a"] == "on"
+    journal.advance(49)
+    await live.entities[-1].apply()
+    assert live.state[f"{live.domain}.a"] == "on"
+    journal.advance(1)
+    await live.entities[-1].apply()
+    assert live.state[f"{live.domain}.a"] == "off"
+    assert journal.disk.learning == learning
+    await journal.reboot(offline=1)
+    assert live.registry.groups[0].mode == "active"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["weight", "period", "remove"])
+async def test_edited_configuration_rebuilds_only_pwm_entitlements(journal, change):
+    live = journal.live
+    if change == "remove":
+        add_room(journal, "c")
+        await journal.reboot()
+        journal.advance(600)
+    await live.entities[0].apply()
+    journal.advance(60)
+    await live.registry.async_save()
+    old = journal.disk.data["pwm_coordination"]["pump"]
+    assert old["zones"]["climate.a"]["requested"] > 0
+    zones = live.config["groups"][0]["zones"]
+    if change == "weight":
+        zones[0]["hydraulic_weight"] += 1
+    if change == "remove":
+        zones.pop()
+        live.entities.pop()
+    period = 1800 if change == "period" else old["period"]
+    commands = len(live.commands)
+    await journal.reboot(offline=10, period=period)
+    assert live.registry.groups[0].mode == "active"
+    assert len(live.commands) == commands
+    await live.registry.async_save()
+    saved = journal.disk.data["pwm_coordination"]["pump"]
+    assert saved["period"] == period
+    assert saved["members"] == {zone["entity"]: zone["hydraulic_weight"] for zone in zones}
+    assert set(saved["zones"]) == set(saved["members"])
+    assert saved["zones"]["climate.a"]["requested"] == 0
+
+
+@pytest.mark.asyncio
+async def test_planner_setting_change_restores_unchanged_group_entitlement(journal):
+    live = journal.live
+    await journal.complete_first()
+    live.config["groups"][0]["handover_overlap_seconds"] = 120
+    await journal.reboot(offline=10)
+    group = live.registry.groups[0]
+    assert group.mode == "active" and group.overlap == 120
+    assert journal.ledger().requested == journal.ledger().delivered == 1500
+
+
+@pytest.mark.asyncio
+async def test_configuration_change_does_not_hide_corrupt_checkpoint(journal):
+    await journal.complete_first()
+    live = journal.live
+    live.config["groups"][0]["zones"][0]["hydraulic_weight"] += 1
+    journal.disk.data["pwm_coordination"]["pump"]["zones"]["climate.a"]["credit"] = "invalid"
+    await journal.reboot(offline=10)
+    assert live.registry.groups[0].reason == "restart_state_invalid"
+
+
+@pytest.mark.asyncio
+async def test_reconfigured_group_uses_full_guards_after_independent_heating(journal):
+    live = journal.live
+    await journal.complete_first()
+    live.config["groups"][0]["zones"][0]["hydraulic_weight"] += 1
+    live.state[f"{live.domain}.a"] = "on"
+    live.entities[0]._control_output = 0.0
+    commands = len(live.commands)
+    await journal.reboot(offline=10, independent=("climate.a",))
+    assert live.registry.groups[0].mode == "active"
+    await live.entities[0].apply()
+    journal.advance(719)
+    await live.entities[0].apply()
+    assert len(live.commands) == commands
+    journal.advance(1)
+    await live.entities[0].apply()
+    assert live.state[f"{live.domain}.a"] == "off"
 
 
 @pytest.mark.asyncio

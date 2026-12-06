@@ -138,6 +138,17 @@ def validate_journal(name: str, members: dict[str, float], period: float, data: 
             raise ValueError(f"PWM journal {scope}: missing or malformed zone field ({exc})") from exc
 
 
+def recover_saved_journal(name: str, data: Any, wall: float) -> tuple[Any, dict[str, float]]:
+    """Validate a checkpoint against its own recorded group before comparing configurations."""
+    members = data.get("members") if isinstance(data, dict) else None
+    if not isinstance(members, dict) or not members:
+        raise ValueError(f"PWM journal {name}: expected a nonempty member map")
+    for entity_id, weight in members.items():
+        if not isinstance(entity_id, str) or not entity_id or number(weight) <= 0:
+            raise ValueError(f"PWM journal {name}: invalid saved member or weight")
+    return recover_overflows(name, members, data, wall)
+
+
 def recover_overflows(name: str, members: dict[str, float], data: Any, wall: float) -> tuple[Any, dict[str, float]]:
     """Cancel only the undelivered portion of a recognizable v18 overflow."""
     repaired = copy.deepcopy(data)
