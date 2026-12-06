@@ -6,8 +6,12 @@ import logging
 import time
 from typing import TYPE_CHECKING, Callable
 
+from homeassistant.components.climate import HVACMode
+
+from ..const import HeatingType
+from ..pid_controller.heat_loss import HeatLossPrediction
+
 if TYPE_CHECKING:
-    from homeassistant.components.climate import HVACMode
     from ..protocols import ThermostatState
     from ..pid_controller import PIDController
     from .heater_controller import HeaterController
@@ -79,6 +83,7 @@ class ControlOutputManager:
 
         # Store last calculated output for access
         self._last_control_output: float = 0
+        self._heat_loss_prediction = HeatLossPrediction()
 
         # Track when calc_output() was last called for accurate dt calculation
         # This fixes the stale dt bug where external sensor triggers used sensor-based timing
@@ -117,6 +122,11 @@ class ControlOutputManager:
         time deltas across off periods.
         """
         self._last_pid_calc_time = None
+        self.reset_heat_loss_prediction()
+
+    def reset_heat_loss_prediction(self) -> None:
+        """Forget the temperature projection after a pause or invalid reading."""
+        self._heat_loss_prediction.reset()
 
     async def calc_output(self, is_temp_sensor_update: bool = False) -> float:
         """Calculate PID control output.
@@ -210,6 +220,26 @@ class ControlOutputManager:
         # Record heat output for thermal groups transfer history
         self._record_heat_output_for_thermal_groups()
 
+        heater = self._heater_controller
+        pipeline = heater._heat_pipeline if heater else None
+        heat_loss_weight = 0.0
+        if (
+            pipeline is not None
+            and self._thermostat_state._hvac_mode == HVACMode.HEAT
+            and getattr(self._thermostat_state, "heating_type", None) == HeatingType.FLOOR_HYDRONIC
+        ):
+            transport = pipeline.transport_delay
+            if coord:
+                transport = max(transport, coord.get_worst_case_transport_delay_for_zone(entity_id) * 60)
+            lead = pipeline.valve_time + transport + pipeline.tau - pipeline.committed_heat_remaining(current_time)
+            heat_loss_weight = self._heat_loss_prediction.weight(
+                current_time, current_temp, effective_target, self._thermostat_state._cold_tolerance, lead
+            )
+            if heat_loss_weight and coord and coord._is_high_solar_gain(zone_id=self._thermostat_state._zone_id):
+                heat_loss_weight = 0.0
+        else:
+            self.reset_heat_loss_prediction()
+
         # Calculate PID output
         # For event-driven mode (sampling_period == 0), pass corrected timestamps
         # to ensure PID receives the actual elapsed time between calculations,
@@ -228,6 +258,7 @@ class ControlOutputManager:
                 effective_previous_time,
                 ext_temp,
                 wind_speed,
+                heat_loss_weight=heat_loss_weight,
             )
         else:
             control_output, update = self._pid_controller.calc(
@@ -235,6 +266,7 @@ class ControlOutputManager:
                 effective_target,
                 ext_temp=ext_temp,
                 wind_speed=wind_speed,
+                heat_loss_weight=heat_loss_weight,
             )
 
         # Update component values

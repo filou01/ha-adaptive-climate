@@ -13,6 +13,8 @@ from custom_components.adaptive_climate.const import (
     HEATING_TYPE_CONVECTOR,
     HEATING_TYPE_FORCED_AIR,
 )
+from custom_components.adaptive_climate.managers.heat_pipeline import HeatPipeline
+from custom_components.adaptive_climate.pid_controller import PID
 
 
 class MockHVACMode:
@@ -49,10 +51,55 @@ class MockThermostatState:
         self._kd = 50.0
         self._ke = 0.3
         self._coordinator = None
+        self.heating_type = HEATING_TYPE_RADIATOR
+        self._cold_tolerance = 0.5
 
     def _calculate_night_setback_adjustment(self):
         """Mock night setback calculation."""
         return (self._target_temp, None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode,heating_type,sunny,expected",
+    [
+        ("heat", HEATING_TYPE_FLOOR_HYDRONIC, False, True),
+        ("heat", HEATING_TYPE_FLOOR_HYDRONIC, True, False),
+        ("cool", HEATING_TYPE_FLOOR_HYDRONIC, False, False),
+        ("heat", HEATING_TYPE_RADIATOR, False, False),
+    ],
+)
+async def test_proactive_heat_loss_is_only_used_for_hydronic_heating(monkeypatch, mode, heating_type, sunny, expected):
+    from custom_components.adaptive_climate.managers import control_output
+
+    state = MockThermostatState()
+    state.heating_type = heating_type
+    state._hvac_mode = mode
+    state._zone_id = "living_room"
+    state._coordinator = Mock(outdoor_temp_lagged=5.0, thermal_group_manager=None)
+    state._coordinator.get_worst_case_transport_delay_for_zone.return_value = 4.0
+    state._coordinator._is_high_solar_gain.return_value = sunny
+    clock = Mock()
+    monkeypatch.setattr(control_output, "time", clock)
+    monkeypatch.setattr(control_output, "HVACMode", HVACMode)
+    heater = Mock(_heat_pipeline=HeatPipeline(transport_delay=0, valve_time=120, tau=2700))
+    pid = PID(0, 0, 0, 0.5, out_min=0, out_max=100)
+    callbacks = {
+        f"set_{key}": Mock()
+        for key in ("previous_temp_time", "cur_temp_time", "control_output", "p", "i", "d", "e", "dt")
+    }
+    manager = ControlOutputManager(state, pid, heater, **callbacks)
+    for step in range(7):
+        clock.monotonic.return_value = 6000.0 + 300 * step
+        state._current_temp = 21.17 - 0.02 * step
+        await manager.calc_output(is_temp_sensor_update=True)
+    assert (pid.external > 0) is expected
+    if expected:
+        state._coordinator._is_high_solar_gain.assert_called_with(zone_id="living_room")
+        manager.reset_heat_loss_prediction()
+        clock.monotonic.return_value += 300
+        await manager.calc_output(is_temp_sensor_update=True)
+        assert pid.external == 0
 
 
 # ============================================================================
