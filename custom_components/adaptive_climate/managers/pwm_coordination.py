@@ -14,7 +14,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 
 from .heater_actuation import ActuationResult
-from .pwm_journal_validation import number, recover_overflows, validate_journal
+from .pwm_journal_validation import number, recover_saved_journal, validate_journal
 from .pwm_load_balancing_manager import PWMLoadBalancingManager
 from .pwm_pulse import Pulse, prepare_pulse
 
@@ -184,6 +184,8 @@ class PWMCoordinationRegistry:
         self._adapters: dict[str, HAZoneAdapter] = {}
         self._listeners: dict[str, Any] = {}
         self._recovered: set[str] = set()
+        self._reconfigured: set[str] = set()
+        self._independent_since_checkpoint: set[str] = set()
         for group in config["groups"]:
             manager = PWMLoadBalancingManager(
                 group["name"],
@@ -253,9 +255,7 @@ class PWMCoordinationRegistry:
             prepared = {}
             for group in self.groups:
                 if group.name in legacy:
-                    state, removed = recover_overflows(
-                        group.name, group.members, legacy[group.name], dt_util.utcnow().timestamp()
-                    )
+                    state, removed = recover_saved_journal(group.name, legacy[group.name], dt_util.utcnow().timestamp())
                     prepared[group.name] = state
                     if removed:
                         legacy_repairs[group.name] = removed
@@ -280,13 +280,18 @@ class PWMCoordinationRegistry:
                 continue
             if group.name in data:
                 try:
-                    repaired, cancelled = recover_overflows(
-                        group.name, group.members, data[group.name], dt_util.utcnow().timestamp()
+                    repaired, cancelled = recover_saved_journal(
+                        group.name, data[group.name], dt_util.utcnow().timestamp()
                     )
                 except (KeyError, TypeError, ValueError, AttributeError):
                     _LOGGER.exception("Invalid PWM restart state for %s", group.name)
                     group.fail("restart_state_invalid")
                     continue
+                if repaired["members"] != group.members:
+                    self._reconfigured.add(group.name)
+                    _LOGGER.info(
+                        "PWM group %s: discarding saved allocations after member or weight changes", group.name
+                    )
                 if cancelled:
                     try:
                         await self._journal.async_save(group.name, repaired, critical=True)
@@ -314,16 +319,17 @@ class PWMCoordinationRegistry:
                     return
                 state = snapshot(manager, time.monotonic(), dt_util.utcnow().timestamp())
                 previous = self._journals.get(manager.name, {})
-                for entity_id, row in previous.get("zones", {}).items():
-                    if entity_id not in state["zones"]:
-                        state["zones"][entity_id] = row
+                if manager.name not in self._reconfigured:
+                    for entity_id, row in previous.get("zones", {}).items():
+                        if entity_id not in state["zones"]:
+                            state["zones"][entity_id] = row
                 validate_journal(manager.name, manager.members, manager._period, state, state["at"])
                 await self._journal.async_save(manager.name, state, manager.checkpoint_critical)
                 self._journals[manager.name] = state
 
             def ready(manager: PWMLoadBalancingManager = group) -> None:
                 saved = self._journals.get(manager.name)
-                if saved is not None:
+                if saved is not None and manager.name not in self._reconfigured:
                     try:
                         period = number(saved["period"])
                         if period <= 0 or any(z.adapter.period != period for z in manager._zones.values()):
@@ -366,9 +372,7 @@ class PWMCoordinationRegistry:
     def bind(self, entity: AdaptiveThermostat, *, independent_since_checkpoint: bool = False) -> None:
         group = self._by_entity.get(entity.entity_id)
         if independent_since_checkpoint and group is not None:
-            # A prior run delivered independent heat. Its old journal cannot
-            # show that delivery, even if it is now readable again.
-            group.fail("previous_independent_heating")
+            self._independent_since_checkpoint.add(entity.entity_id)
         try:
             adapter = HAZoneAdapter(entity)
             self._adapters[entity.entity_id] = adapter
@@ -417,15 +421,34 @@ class PWMCoordinationRegistry:
             group.fail("effective minimum ON plus OFF exceeds PWM period")
             return
         saved = self._journals.get(group.name)
+        if saved is not None and not group._zones and number(saved["period"]) != adapter.period:
+            self._reconfigured.add(group.name)
+            _LOGGER.info("PWM group %s: discarding saved allocations after a period change", group.name)
+
+        independent = entity.entity_id in self._independent_since_checkpoint
+        reconfigured = group.name in self._reconfigured
+        if independent and not reconfigured:
+            # A prior run delivered independent heat that the old journal cannot show.
+            group.fail("previous_independent_heating")
+            return
+
         if saved is not None:
-            from .pwm_restart import restore_controller
+            from .pwm_restart import restore_controller, seed_reconfigured_controller
 
             try:
-                if number(saved["period"]) != adapter.period:
-                    raise ValueError(f"PWM period {saved['period']} does not match configured period {adapter.period}")
-                restore_controller(
-                    adapter, saved["zones"][entity.entity_id], time.monotonic(), dt_util.utcnow().timestamp()
-                )
+                now, wall = time.monotonic(), dt_util.utcnow().timestamp()
+                if reconfigured:
+                    if not adapter.available():
+                        group.fail("reconfiguration_output_unavailable")
+                        return
+                    row = None if independent else saved["zones"].get(entity.entity_id)
+                    seed_reconfigured_controller(adapter, row, now, wall)
+                else:
+                    if number(saved["period"]) != adapter.period:
+                        raise ValueError(
+                            f"PWM period {saved['period']} does not match configured period {adapter.period}"
+                        )
+                    restore_controller(adapter, saved["zones"][entity.entity_id], now, wall)
             except (KeyError, TypeError, ValueError, OverflowError):
                 _LOGGER.exception("Invalid PWM controller restart state for %s", entity.entity_id)
                 group.fail("restart_state_invalid")
@@ -524,6 +547,7 @@ class PWMCoordinationRegistry:
         if group is not None:
             group.remove(entity_id)
         self._adapters.pop(entity_id, None)
+        self._independent_since_checkpoint.discard(entity_id)
 
     def close(self) -> None:
         self.stop_scheduling()
@@ -543,6 +567,8 @@ class PWMCoordinationRegistry:
         result["recovery_status"] = (
             "failed"
             if group.reason in ("restart_state_invalid", "restart_storage_error", "restart_reconciliation_failed")
+            else "reconfigured"
+            if group.name in self._reconfigured and group.mode == "active"
             else "repaired"
             if group.name in self._recovered
             else "not_required"
