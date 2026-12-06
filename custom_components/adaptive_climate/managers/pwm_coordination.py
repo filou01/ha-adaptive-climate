@@ -301,7 +301,10 @@ class PWMCoordinationRegistry:
                     for entity_id, seconds in removed.items():
                         _LOGGER.warning(
                             "PWM journal %s / %s: capped legacy pulse at %s s; cancelled %.3f s undelivered credit",
-                            group.name, entity_id, repaired["period"], seconds,
+                            group.name,
+                            entity_id,
+                            repaired["period"],
+                            seconds,
                         )
 
             async def save(manager: PWMLoadBalancingManager = group) -> None:
@@ -540,6 +543,8 @@ class PWMCoordinationRegistry:
         result["recovery_status"] = (
             "failed"
             if group.reason in ("restart_state_invalid", "restart_storage_error", "restart_reconciliation_failed")
-            else "repaired" if group.name in self._recovered else "not_required"
+            else "repaired"
+            if group.name in self._recovered
+            else "not_required"
         )
         return result
