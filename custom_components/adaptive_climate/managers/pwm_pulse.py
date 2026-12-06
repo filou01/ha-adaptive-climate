@@ -25,19 +25,20 @@ def prepare_pulse(heater: HeaterController, output: float, now: float) -> Pulse:
     begins. Replanning phases alone must never call this function again.
     """
     pwm = heater._pwm_controller
-    if pwm is None or output <= 0:
+    period = float(heater._pwm)
+    if pwm is None or period <= 0 or output <= 0:
         return Pulse(0.0)
     if output >= heater._difference:
-        return Pulse(float(heater._pwm), continuous=True)
+        return Pulse(period, continuous=True)
     heat = pwm._calculate_heat_duration(output, heater._difference)
     if heat < pwm.min_open_time:
         if heater.is_active("heat"):
             return Pulse(0.0)
         if pwm.duty_accumulator_seconds >= pwm.min_open_time:
-            return Pulse(heater.effective_min_open_time, pwm.min_open_time)
+            return Pulse(min(period, heater.effective_min_open_time), pwm.min_open_time)
         previous = pwm._last_accumulator_calc_time
         if previous is not None:
-            pwm.set_duty_accumulator(pwm.duty_accumulator_seconds + max(0.0, now - previous) * heat / heater._pwm)
+            pwm.set_duty_accumulator(pwm.duty_accumulator_seconds + max(0.0, now - previous) * heat / period)
         pwm._last_accumulator_calc_time = now
         # Like legacy PWM, eligibility is tested before adding this tick's credit.
         return Pulse(0.0)
@@ -45,7 +46,10 @@ def prepare_pulse(heater: HeaterController, output: float, now: float) -> Pulse:
     adjusted = pwm.calculate_adjusted_on_time(output, heater._difference)
     if adjusted <= 0:
         return Pulse(0.0)
-    off = heater._pwm - adjusted
+    off = period - adjusted
     if 0 < off < heater._min_closed_time:
-        adjusted = min(adjusted * heater._min_closed_time / off, heater._pwm - heater._min_closed_time)
-    return Pulse(max(heater.effective_min_open_time, adjusted - pwm.get_close_command_offset()))
+        adjusted = min(adjusted * heater._min_closed_time / off, period - heater._min_closed_time)
+    seconds = max(0.0, heater.effective_min_open_time, adjusted - pwm.get_close_command_offset())
+    # Apply the electrical limit after hydraulic corrections and the close lead.
+    # A full reservation from an almost-full output is still an ordinary pulse.
+    return Pulse(min(period, seconds))
