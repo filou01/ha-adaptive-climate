@@ -544,7 +544,17 @@ class PID:
             # Entirely after dead time
             self._integral += base * dt_hours
 
-    def calc(self, input_val, set_point, input_time=None, last_input_time=None, ext_temp=None, wind_speed=None):
+    def calc(
+        self,
+        input_val,
+        set_point,
+        input_time=None,
+        last_input_time=None,
+        ext_temp=None,
+        wind_speed=None,
+        *,
+        heat_loss_weight: float = 0.0,
+    ):
         """Adjusts and holds the given setpoint.
 
         Args:
@@ -639,10 +649,12 @@ class PID:
         # Compensate losses due to external temperature and wind
         # Formula: external = Ke * dext + Ke_wind * wind_speed * dext
         # Wind increases heat loss proportionally to temperature difference
-        # Only apply outdoor compensation when at or below setpoint
-        # When above setpoint (error < 0), the room has enough thermal energy
+        # A hydronic heating forecast can release a fraction of positive compensation above setpoint.
         if self._error >= 0:
             self._external = self._Ke * self._dext + self._Ke_wind * self._wind_speed * self._dext
+        elif self._error > -self._cold_tolerance and heat_loss_weight > 0:
+            loss = (self._Ke + self._Ke_wind * self._wind_speed) * self._dext
+            self._external = max(0.0, loss) * min(1.0, heat_loss_weight) if math.isfinite(loss) else 0.0
         else:
             self._external = 0.0
 

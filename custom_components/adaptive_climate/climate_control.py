@@ -101,6 +101,8 @@ class ClimateControlMixin:
             )
             if paused:
                 _LOGGER.info("%s: Heating paused", self.entity_id)
+                if output_manager := getattr(self, "_control_output_manager", None):
+                    output_manager.reset_heat_loss_prediction()
 
                 # Detect not-paused → paused transition for contact sensor pause.
                 # The duty accumulator is reset here (after contact_delay) rather than
@@ -181,6 +183,8 @@ class ClimateControlMixin:
 
             if self._sensor_stall != 0 and time.monotonic() - self._last_sensor_update > self._sensor_stall:
                 # sensor not updated for too long, considered as stall, set to safety level
+                if output_manager := getattr(self, "_control_output_manager", None):
+                    output_manager.reset_heat_loss_prediction()
                 self._control_output = self._output_safety
             else:
                 # Always recalculate PID to ensure output reflects current conditions

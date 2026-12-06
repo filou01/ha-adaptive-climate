@@ -537,7 +537,7 @@ class AdaptiveThermostatCoordinator(DataUpdateCoordinator):
                         _LOGGER.debug("Update in flight – marking rerun for zone %s", zone_id)
                         self._rerun_pending = True
 
-    def _is_high_solar_gain(self, check_time: datetime | None = None) -> bool:
+    def _is_high_solar_gain(self, check_time: datetime | None = None, *, zone_id: str | None = None) -> bool:
         """Check if high solar gain is currently detected.
 
         High solar gain is defined as:
@@ -546,6 +546,7 @@ class AdaptiveThermostatCoordinator(DataUpdateCoordinator):
 
         Args:
             check_time: Time to check (defaults to now)
+            zone_id: Limit the check to one zone, when provided.
 
         Returns:
             True if high solar gain detected, False otherwise
@@ -566,7 +567,9 @@ class AdaptiveThermostatCoordinator(DataUpdateCoordinator):
             return False
 
         # Check if any zone has a window with effective sun exposure
-        for _zone_id, zone_data in self._zones.items():
+        for candidate, zone_data in self._zones.items():
+            if zone_id is not None and candidate != zone_id:
+                continue
             window_orientation = zone_data.get("window_orientation")
             if not window_orientation or window_orientation.lower() == "none":
                 continue
