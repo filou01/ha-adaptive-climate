@@ -152,18 +152,18 @@ def test_real_effective_duration_has_valve_close_offset_and_minimum(live):
     [
         (22.95, -0.01, 6, (0.1, 6.061185, 0.0306, 9), 15.191785, 15.191785, 15.2, 607.2, None),
         (23.00, -0.01, 6, (0.1, 6, 0.0306, 9), 15.1306, 15.1306, 15.1, 603.6, None),
-        (23.05, -0.01, 6, (0.1, 3.660962, 0.0306, 0), 3.791562, 3.791562, 3.8, 0, "subminimum PWM"),
-        (23.05, 0, 6, (0, 3.660962, 0, 0), 3.660962, 3.660962, 3.7, 0, "subminimum PWM"),
-        (23.05, 0.01, 0, (-0.1, 0, -0.0306, 0), -0.1306, 0, 0, 0, "output minimum"),
+        (23.05, -0.01, 6, (0.1, 3.660962, 0.0306, 8.1), 11.891562, 11.891562, 11.9, 488.4, None),
+        (23.05, 0, 6, (0, 3.660962, 0, 8.1), 11.760962, 11.760962, 11.8, 484.8, None),
+        (23.05, 0.01, 0, (-0.1, -0.061185, -0.0306, 8.1), 7.908215, 7.908215, 7.9, 0, "subminimum PWM"),
         (23.60, -0.01, 24, (0.1, 24, 0.0306, 0), 24.1306, 0, 0, 0, "tolerance"),
-        (23.05, -0.01, 24, (0.1, 14.990449, 0.0306, 0), 15.121049, 15.121049, 15.1, 603.6, None),
+        (23.05, -0.01, 24, (0.1, 14.990449, 0.0306, 8.1), 23.221049, 23.221049, 23.2, 895.2, None),
     ],
     ids=["below-falling", "equal-falling", "above-falling", "above-stable", "above-rising", "far-above", "above-pulse"],
 )
 def test_pid_above_setpoint_and_effective_pwm(
     live, temp, change, integral, terms, raw, final, duty, reservation, suppression
 ):
-    """PID output and PWM admission are independent decisions."""
+    """Apply the upstream fade once, then enforce the existing PWM limits."""
     pid = PID(
         kp=10,
         ki=14.6845,
@@ -200,8 +200,6 @@ def test_pid_above_setpoint_and_effective_pwm(
         assert temp >= entity._target_temp and 0 < entity._pwm * duty / 100 < 360
     elif suppression == "tolerance":
         assert pid.clamp_reason == "tolerance" and raw > 0
-    elif suppression == "output minimum":
-        assert not pid.was_clamped and raw < 0
     else:
         assert pulse.seconds > 0
 
