@@ -44,7 +44,7 @@ class ContactZone(ClimateHandlersMixin, ClimateControlMixin, Entity):
         self._night_setback_controller = None
         self._wind_speed = None
         self._ext_temp = 1
-        self._current_temp = self._target_temp + 0.1
+        self._current_temp = self._target_temp + 0.4  # Beyond the PID's fade band, so the room starts idle.
         self._control_output = 0
         self._status_manager = StatusManager(self._contact_sensor_handler)
         self._pid_controller = PID(4, 36, 1, ke=2, out_min=0, out_max=100)
@@ -150,7 +150,7 @@ async def test_last_close_recalculates_fresh_demand_in_both_control_paths(contac
     zone._maybe_record_ke_observation.reset_mock()
     zone._control_output = 100  # stale output must not leak into scheduling
     zone._pid_controller.integral = 0.0 if recovered else 5.0
-    zone._current_temp = 21.3 if recovered else 20
+    zone._current_temp = zone._target_temp + 0.4 if recovered else 20
     contact.clock.now = timer.due
     await contact.other.apply()
     assert contact.state[contact.output] == "off"
